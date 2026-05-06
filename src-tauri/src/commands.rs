@@ -419,6 +419,50 @@ pub fn search_semantic(
     Ok(serde_json::to_string(&matched_ids).map_err(|e| e.to_string())?)
 }
 
+/// Direct AI chat for debugging — streams to console, returns full response
+#[tauri::command]
+pub fn ai_chat(prompt: String) -> Result<String, String> {
+    use crate::ai::AIConfig;
+
+    // Read config from settings
+    let home = std::env::var("HOME").unwrap_or_default();
+    let settings_path = std::path::PathBuf::from(&home)
+        .join("Library/Application Support/com.clipray.app/settings.json");
+
+    let (endpoint, model, api_key) = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
+            let ai = &json["ai"];
+            (
+                ai.get("endpoint").and_then(|x| x.as_str()).unwrap_or("https://api.openai.com/v1").to_string(),
+                ai.get("model").and_then(|x| x.as_str()).unwrap_or("gpt-4o-mini").to_string(),
+                ai.get("api_key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            )
+        } else {
+            (String::new(), String::new(), String::new())
+        }
+    } else {
+        (String::new(), String::new(), String::new())
+    };
+
+    let cfg = AIConfig {
+        enabled: true,
+        endpoint,
+        model,
+        api_key,
+    };
+
+    if cfg.api_key.is_empty() {
+        return Err("API key not configured".to_string());
+    }
+
+    println!("[AI Chat] User prompt: {}", prompt);
+    cfg.chat_stream(
+        "You are a helpful AI assistant. Respond concisely.",
+        &prompt
+    )
+}
+
 // ── Sync Commands ──
 
 #[tauri::command]

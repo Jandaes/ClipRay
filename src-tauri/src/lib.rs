@@ -516,6 +516,7 @@ pub fn run() {
             commands::ai_config_set,
             commands::ai_test_connection,
             commands::search_semantic,
+            commands::ai_chat,
             commands::sync_get_config,
             commands::sync_set_webdav,
             commands::sync_test_webdav,

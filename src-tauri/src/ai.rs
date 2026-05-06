@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
 
 /// AI provider configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +34,8 @@ struct ChatRequest {
     messages: Vec<ChatMessage>,
     max_tokens: u32,
     temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,6 +46,21 @@ struct ChatResponse {
 #[derive(Debug, Deserialize)]
 struct ChatChoice {
     message: ChatMessage,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamChunk {
+    choices: Vec<StreamDelta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamDelta {
+    delta: DeltaContent,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeltaContent {
+    content: Option<String>,
 }
 
 impl AIConfig {
@@ -68,6 +86,7 @@ impl AIConfig {
             }],
             max_tokens: 5,
             temperature: 0.0,
+            stream: None,
         };
 
         let url = format!("{}/chat/completions", self.endpoint.trim_end_matches('/'));
@@ -109,6 +128,7 @@ impl AIConfig {
             ],
             max_tokens: 1024,
             temperature: 0.3,
+            stream: None,
         };
 
         let url = format!("{}/chat/completions", self.endpoint.trim_end_matches('/'));
@@ -137,6 +157,78 @@ impl AIConfig {
             .unwrap_or_default())
     }
 
+    /// Send a streaming chat request and print chunks to stdout (for debugging)
+    /// Returns the full concatenated response text
+    pub fn chat_stream(&self, system_prompt: &str, user_prompt: &str) -> Result<String, String> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let request = ChatRequest {
+            model: self.model.clone(),
+            messages: vec![
+                ChatMessage {
+                    role: "system".to_string(),
+                    content: system_prompt.to_string(),
+                },
+                ChatMessage {
+                    role: "user".to_string(),
+                    content: user_prompt.to_string(),
+                },
+            ],
+            max_tokens: 1024,
+            temperature: 0.3,
+            stream: Some(true),
+        };
+
+        let url = format!("{}/chat/completions", self.endpoint.trim_end_matches('/'));
+        let mut resp = client
+            .post(&url)
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .json(&request)
+            .send()
+            .map_err(|e| format!("Request failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().unwrap_or_default();
+            return Err(format!("HTTP {}: {}", status, body));
+        }
+
+        let reader = BufReader::new(resp);
+        let mut full_text = String::new();
+
+        println!("[AI Stream] ===== START =====");
+
+        for line in reader.lines() {
+            let line = line.map_err(|e| format!("Read error: {}", e))?;
+            // SSE format: "data: {...}"
+            if !line.starts_with("data: ") {
+                continue;
+            }
+            let data = &line[6..];
+            if data == "[DONE]" {
+                break;
+            }
+            // Parse stream chunk
+            if let Ok(chunk) = serde_json::from_str::<StreamChunk>(data) {
+                for choice in chunk.choices {
+                    if let Some(content) = choice.delta.content {
+                        print!("{}", content);
+                        std::io::stdout().flush().ok();
+                        full_text.push_str(&content);
+                    }
+                }
+            }
+        }
+
+        println!("\n[AI Stream] ===== END =====");
+
+        Ok(full_text)
+    }
+
     /// Semantic search: given a query and clips, return relevant clip indices
     pub fn semantic_search(
         &self,
@@ -157,7 +249,7 @@ impl AIConfig {
             query, context
         );
 
-        let result = self.chat(system_prompt, &user_prompt)?;
+        let result = self.chat_stream(system_prompt, &user_prompt)?;
 
         // Parse result like "[1,3,5]" or " [1, 3, 5] "
         let cleaned = result
