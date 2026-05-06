@@ -177,7 +177,7 @@ pub fn run() {
                 tray = tray.icon(icon);
             }
 
-            tray.on_menu_event(|app, event| match event.id().as_ref() {
+            let tray_icon = tray.on_menu_event(|app, event| match event.id().as_ref() {
                 "show" => {
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.show();
@@ -190,6 +190,7 @@ pub fn run() {
                 _ => {}
             })
             .build(app)?;
+            app.manage(commands::TrayHandle(Mutex::new(tray_icon)));
 
             Ok(())
         })
@@ -219,6 +220,7 @@ pub fn run() {
             commands::get_clip_filters,
             commands::set_clip_filters,
             commands::get_storage_size,
+            commands::update_tray_menu,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

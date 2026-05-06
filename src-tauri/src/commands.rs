@@ -1,11 +1,15 @@
 use crate::db::{Clip, Database, Snippet};
 use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::tray::TrayIcon;
 use std::fs;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
 /// Track the currently registered shortcut so we can unregister it
 pub struct CurrentShortcut(pub Mutex<Shortcut>);
+
+/// Store the tray icon handle for dynamic menu updates
+pub struct TrayHandle(pub Mutex<TrayIcon>);
 
 /// Track history limit (0 = unlimited). Shared between Tauri state and background thread.
 pub struct HistoryLimitState(pub Arc<Mutex<i64>>);
@@ -351,6 +355,28 @@ pub fn get_storage_size(app: AppHandle) -> Result<String, String> {
     }
 
     Ok(format_size(total))
+}
+
+/// Update tray menu items with localized labels
+#[tauri::command]
+pub fn update_tray_menu(app: AppHandle, show_label: String, quit_label: String) -> Result<(), String> {
+    let show_item = tauri::menu::MenuItemBuilder::with_id("show", show_label)
+        .build(&app)
+        .map_err(|e| e.to_string())?;
+    let quit_item = tauri::menu::MenuItemBuilder::with_id("quit", quit_label)
+        .build(&app)
+        .map_err(|e| e.to_string())?;
+    let menu = tauri::menu::MenuBuilder::new(&app)
+        .item(&show_item)
+        .separator()
+        .item(&quit_item)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let tray_state = app.state::<TrayHandle>();
+    let tray = tray_state.0.lock().map_err(|e| e.to_string())?;
+    tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn format_size(bytes: u64) -> String {
