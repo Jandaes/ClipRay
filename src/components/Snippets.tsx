@@ -188,41 +188,39 @@ function Snippets({ onClose }: { onClose: () => void }) {
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
-          <div className="flex gap-2">
-            <input
-              type="text"
-              list="lang-presets"
-              className="flex-1 bg-secondary text-sm text-foreground px-2 py-1 rounded outline-none placeholder:text-muted-foreground"
-              placeholder={t("snippets.language", "Language")}
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-            />
-            <datalist id="lang-presets">
-              <option value="javascript" />
-              <option value="typescript" />
-              <option value="python" />
-              <option value="rust" />
-              <option value="go" />
-              <option value="java" />
-              <option value="c" />
-              <option value="cpp" />
-              <option value="bash" />
-              <option value="sql" />
-              <option value="html" />
-              <option value="css" />
-              <option value="json" />
-              <option value="yaml" />
-              <option value="toml" />
-              <option value="plaintext" />
-            </datalist>
-            <input
-              type="text"
-              className="flex-1 bg-secondary text-sm text-foreground px-2 py-1 rounded outline-none placeholder:text-muted-foreground"
-              placeholder={t("snippets.tagsPlaceholder", "Tags (comma separated)")}
-              value={tags}
-              onChange={(e) => setTags(e.target.value)}
-            />
-          </div>
+          <input
+            type="text"
+            list="lang-presets"
+            className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+            placeholder={t("snippets.language", "Language")}
+            value={language}
+            onChange={(e) => setLanguage(e.target.value)}
+          />
+          <datalist id="lang-presets">
+            <option value="javascript" />
+            <option value="typescript" />
+            <option value="python" />
+            <option value="rust" />
+            <option value="go" />
+            <option value="java" />
+            <option value="c" />
+            <option value="cpp" />
+            <option value="bash" />
+            <option value="sql" />
+            <option value="html" />
+            <option value="css" />
+            <option value="json" />
+            <option value="yaml" />
+            <option value="toml" />
+            <option value="plaintext" />
+          </datalist>
+          <input
+            type="text"
+            className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+            placeholder={t("snippets.tagsPlaceholder", "Tags (comma separated)")}
+            value={tags}
+            onChange={(e) => setTags(e.target.value)}
+          />
           <textarea
             className="flex-1 bg-secondary text-sm font-mono text-foreground px-2 py-1.5 rounded outline-none resize-none placeholder:text-muted-foreground"
             placeholder={t("snippets.contentPlaceholder", "Content (use {{variable}} for placeholders)")}
