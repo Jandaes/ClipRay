@@ -1,3 +1,18 @@
+export interface SyncConfig {
+  enabled: boolean;
+  webdav: WebDAVConfig;
+  lan_enabled: boolean;
+  device_name: string;
+  encryption_password: string;
+}
+
+export interface WebDAVConfig {
+  url: string;
+  username: string;
+  password: string;
+  sync_dir: string;
+}
+
 export interface Clip {
   id: string;
   content: string;

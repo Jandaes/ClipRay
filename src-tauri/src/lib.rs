@@ -1,6 +1,8 @@
+mod ai;
 mod clipboard;
 mod commands;
 mod db;
+mod sync;
 
 use db::Database;
 use sha2::Digest;
@@ -80,6 +82,25 @@ pub fn run() {
             let monitoring = Arc::new(AtomicBool::new(true));
             let monitoring_bg = monitoring.clone();
             app.manage(commands::MonitoringState(monitoring));
+
+            // AI config state
+            let ai_cfg = ai::AIConfig {
+                enabled: settings["ai"]["enabled"].as_bool().unwrap_or(false),
+                endpoint: settings["ai"]["endpoint"]
+                    .as_str()
+                    .unwrap_or("https://api.openai.com/v1")
+                    .to_string(),
+                model: settings["ai"]["model"]
+                    .as_str()
+                    .unwrap_or("gpt-4o-mini")
+                    .to_string(),
+                api_key: settings["ai"]["api_key"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            };
+            let ai_cfg_arc = Arc::new(Mutex::new(ai_cfg));
+            app.manage(commands::AIConfigState(ai_cfg_arc));
 
             // Start clipboard monitor
             let (tx, rx) = mpsc::channel();
@@ -221,6 +242,16 @@ pub fn run() {
             commands::set_clip_filters,
             commands::get_storage_size,
             commands::update_tray_menu,
+            commands::ai_config_get,
+            commands::ai_config_set,
+            commands::ai_test_connection,
+            commands::search_semantic,
+            commands::sync_get_config,
+            commands::sync_set_webdav,
+            commands::sync_test_webdav,
+            commands::sync_set_lan,
+            commands::sync_set_enabled,
+            commands::sync_set_encryption_password,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

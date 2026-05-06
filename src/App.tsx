@@ -279,10 +279,11 @@ function DetailPanel({
 function App() {
   const { t } = useTranslation();
   useTheme();
+  const [aiMode, setAiMode] = useState(false);
   const {
     clips, query, setQuery, loading,
     deleteClip, togglePin, clearClips, pasteClip,
-  } = useClips();
+  } = useClips(aiMode);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
   const [showSnippets, setShowSnippets] = useState(false);
@@ -295,6 +296,13 @@ function App() {
     const timer = setTimeout(() => inputRef.current?.focus(), 50);
     return () => clearTimeout(timer);
   }, [showSettings, showSnippets]);
+
+  // Load AI config on mount
+  useEffect(() => {
+    invoke<{ enabled: boolean }>("ai_config_get").then((cfg) => {
+      setAiMode(cfg.enabled);
+    }).catch(() => {});
+  }, []);
 
   const prevClipCountRef = useRef(clips.length);
   useEffect(() => {
@@ -420,16 +428,33 @@ function App() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                 d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
+            <button
+              className={`p-1 rounded transition-colors flex-shrink-0 ${
+                aiMode
+                  ? "text-primary bg-primary/10 hover:bg-primary/20"
+                  : "text-muted-foreground hover:text-foreground hover:bg-accent"
+              }`}
+              onClick={(e) => { e.stopPropagation(); setAiMode(!aiMode); }}
+              title={t("panel.aiMode")}
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
+              </svg>
+            </button>
             <input
               ref={inputRef}
               type="text"
-              className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
+              className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none ml-1"
               placeholder={t("panel.searchPlaceholder")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
             {loading && (
               <span className="text-xs text-muted-foreground ml-2">{t("panel.loading")}</span>
+            )}
+            {aiMode && (
+              <span className="text-[10px] text-primary ml-1 font-medium">AI</span>
             )}
             <button
               className="ml-2 p-1 text-muted-foreground hover:text-foreground transition-colors rounded hover:bg-accent"

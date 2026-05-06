@@ -5,7 +5,7 @@ import { useTheme, type Theme } from "../hooks/useTheme";
 import { useLanguage, type Language } from "../hooks/useLanguage";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 
-type TabKey = "general" | "storage" | "appearance" | "advanced";
+type TabKey = "general" | "storage" | "appearance" | "advanced" | "ai" | "sync";
 
 const CLIP_TYPES = ["text", "code", "link", "file", "image"] as const;
 
@@ -21,6 +21,20 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
   const [paused, setPaused] = useState(false);
   const [clipFilters, setClipFilters] = useState<string[]>(CLIP_TYPES.map(String));
   const [storageSize, setStorageSize] = useState("...");
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiEndpoint, setAiEndpoint] = useState("https://api.openai.com/v1");
+  const [aiModel, setAiModel] = useState("gpt-4o-mini");
+  const [aiApiKey, setAiApiKey] = useState("");
+  const [aiTestStatus, setAiTestStatus] = useState<"" | "testing" | "ok" | "error">("");
+  // Sync state
+  const [syncEnabled, setSyncEnabled] = useState(false);
+  const [syncWebdavUrl, setSyncWebdavUrl] = useState("");
+  const [syncWebdavUsername, setSyncWebdavUsername] = useState("");
+  const [syncWebdavPassword, setSyncWebdavPassword] = useState("");
+  const [syncLanEnabled, setSyncLanEnabled] = useState(false);
+  const [syncDeviceName, setSyncDeviceName] = useState("");
+  const [syncEncryptionPwd, setSyncEncryptionPwd] = useState("");
+  const [syncTestStatus, setSyncTestStatus] = useState<"" | "testing" | "ok" | "error">("");
   const recordRef = useRef<HTMLButtonElement>(null);
   const savedShortcutRef = useRef("Command+Shift+V");
 
@@ -36,6 +50,22 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
     }).catch(() => {});
     invoke<string[]>("get_clip_filters").then(setClipFilters).catch(() => {});
     invoke<string>("get_storage_size").then(setStorageSize).catch(() => {});
+    invoke<{ enabled: boolean; endpoint: string; model: string; api_key: string }>("ai_config_get").then((cfg) => {
+      setAiEnabled(cfg.enabled);
+      setAiEndpoint(cfg.endpoint);
+      setAiModel(cfg.model);
+      setAiApiKey(cfg.api_key);
+    }).catch(() => {});
+    // Load sync config
+    invoke<{ enabled: boolean; webdav: { url: string; username: string; password: string }; lan_enabled: boolean; device_name: string; encryption_password: string }>("sync_get_config").then((cfg) => {
+      setSyncEnabled(cfg.enabled);
+      setSyncWebdavUrl(cfg.webdav.url);
+      setSyncWebdavUsername(cfg.webdav.username);
+      setSyncWebdavPassword(cfg.webdav.password);
+      setSyncLanEnabled(cfg.lan_enabled);
+      setSyncDeviceName(cfg.device_name);
+      setSyncEncryptionPwd(cfg.encryption_password);
+    }).catch(() => {});
   }, []);
 
   // Refresh storage size when switching to storage tab
@@ -87,6 +117,86 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
       await invoke("set_clip_filters", { filters: newFilters });
     } catch (e) {
       console.error("Failed to set clip filters:", e);
+    }
+  };
+
+  const saveAiConfig = async () => {
+    try {
+      await invoke("ai_config_set", {
+        enabled: aiEnabled,
+        endpoint: aiEndpoint,
+        model: aiModel,
+        apiKey: aiApiKey,
+      });
+    } catch (e) {
+      console.error("Failed to save AI config:", e);
+    }
+  };
+
+  const testSyncConnection = async () => {
+    if (!syncWebdavUrl.trim()) {
+      setSyncTestStatus("error");
+      return;
+    }
+    setSyncTestStatus("testing");
+    try {
+      await invoke("sync_test_webdav", {
+        url: syncWebdavUrl,
+        username: syncWebdavUsername,
+        password: syncWebdavPassword,
+      });
+      setSyncTestStatus("ok");
+    } catch (e) {
+      console.error("Sync connection test failed:", e);
+      setSyncTestStatus("error");
+    }
+  };
+
+  const saveSyncConfig = async () => {
+    try {
+      await invoke("sync_set_webdav", {
+        url: syncWebdavUrl,
+        username: syncWebdavUsername,
+        password: syncWebdavPassword,
+      });
+      await invoke("sync_set_lan", {
+        enabled: syncLanEnabled,
+        deviceName: syncDeviceName,
+      });
+      await invoke("sync_set_encryption_password", {
+        password: syncEncryptionPwd,
+      });
+    } catch (e) {
+      console.error("Failed to save sync config:", e);
+    }
+  };
+
+  const toggleSyncEnabled = async () => {
+    const newVal = !syncEnabled;
+    setSyncEnabled(newVal);
+    try {
+      await invoke("sync_set_enabled", { enabled: newVal });
+    } catch (e) {
+      console.error("Failed to toggle sync:", e);
+    }
+  };
+
+  const testAiConnection = async () => {
+    if (!aiApiKey.trim()) {
+      setAiTestStatus("error");
+      return;
+    }
+    setAiTestStatus("testing");
+    try {
+      await invoke("ai_test_connection", {
+        endpoint: aiEndpoint,
+        model: aiModel,
+        apiKey: aiApiKey,
+      });
+      setAiTestStatus("ok");
+    } catch (e) {
+      console.error("AI connection test failed:", e);
+      setAiTestStatus("error");
     }
   };
 
@@ -158,6 +268,8 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
     { key: "storage", label: t("settings.tabStorage") },
     { key: "appearance", label: t("settings.tabAppearance") },
     { key: "advanced", label: t("settings.tabAdvanced") },
+    { key: "ai", label: t("settings.tabAI") },
+    { key: "sync", label: t("settings.tabSync") },
   ];
 
   return (
@@ -360,6 +472,238 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
             <span className="text-sm text-muted-foreground">{t("settings.version")}</span>
             <span className="text-xs text-muted-foreground">0.1.0</span>
           </div>
+        )}
+
+        {activeTab === "ai" && (
+          <>
+            {/* AI Enable */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <div>
+                <span className="text-sm text-foreground block">{t("settings.aiEnabled")}</span>
+                <span className="text-[10px] text-muted-foreground">{t("settings.aiEnabledDesc")}</span>
+              </div>
+              <button
+                onClick={() => {
+                  const newVal = !aiEnabled;
+                  setAiEnabled(newVal);
+                  invoke("ai_config_set", {
+                    enabled: newVal,
+                    endpoint: aiEndpoint,
+                    model: aiModel,
+                    apiKey: aiApiKey,
+                  }).catch(console.error);
+                }}
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  aiEnabled ? "bg-primary" : "bg-secondary"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                    aiEnabled ? "translate-x-4" : ""
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* API Endpoint */}
+            <div className="px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground block mb-1">{t("settings.aiEndpoint")}</span>
+              <input
+                type="text"
+                className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                placeholder={t("settings.aiEndpointPlaceholder")}
+                value={aiEndpoint}
+                onChange={(e) => setAiEndpoint(e.target.value)}
+                onBlur={saveAiConfig}
+              />
+            </div>
+
+            {/* Model */}
+            <div className="px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground block mb-1">{t("settings.aiModel")}</span>
+              <input
+                type="text"
+                className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                placeholder={t("settings.aiModelPlaceholder")}
+                value={aiModel}
+                onChange={(e) => setAiModel(e.target.value)}
+                onBlur={saveAiConfig}
+              />
+            </div>
+
+            {/* API Key */}
+            <div className="px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground block mb-1">{t("settings.aiApiKey")}</span>
+              <input
+                type="password"
+                className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                placeholder={t("settings.aiApiKeyPlaceholder")}
+                value={aiApiKey}
+                onChange={(e) => setAiApiKey(e.target.value)}
+                onBlur={saveAiConfig}
+              />
+            </div>
+
+            {/* Test Connection */}
+            <div className="px-4 py-3">
+              <button
+                className={`text-xs px-3 py-1.5 rounded transition-colors ${
+                  aiTestStatus === "ok"
+                    ? "bg-green-600 text-white"
+                    : aiTestStatus === "error"
+                    ? "bg-red-600 text-white"
+                    : aiTestStatus === "testing"
+                    ? "bg-primary/50 text-primary-foreground animate-pulse"
+                    : "bg-primary text-primary-foreground hover:bg-primary/80"
+                }`}
+                onClick={testAiConnection}
+                disabled={aiTestStatus === "testing" || !aiApiKey.trim()}
+              >
+                {aiTestStatus === "testing"
+                  ? t("settings.aiTesting")
+                  : aiTestStatus === "ok"
+                  ? t("settings.aiConnected")
+                  : aiTestStatus === "error"
+                  ? t("settings.aiConnFailed")
+                  : t("settings.aiTestConn")}
+              </button>
+            </div>
+          </>
+        )}
+
+        {activeTab === "sync" && (
+          <>
+            {/* Sync Enable */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <div>
+                <span className="text-sm text-foreground block">{t("settings.syncEnabled")}</span>
+                <span className="text-[10px] text-muted-foreground">{t("settings.syncEnabledDesc")}</span>
+              </div>
+              <button
+                onClick={toggleSyncEnabled}
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  syncEnabled ? "bg-primary" : "bg-secondary"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                    syncEnabled ? "translate-x-4" : ""
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* WebDAV Section */}
+            <div className="px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground block mb-2">{t("settings.syncWebDAV")}</span>
+
+              <div className="mb-2">
+                <span className="text-[10px] text-muted-foreground block mb-0.5">{t("settings.syncWebDAVUrl")}</span>
+                <input
+                  type="text"
+                  className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                  placeholder={t("settings.syncWebDAVUrlPlaceholder")}
+                  value={syncWebdavUrl}
+                  onChange={(e) => setSyncWebdavUrl(e.target.value)}
+                  onBlur={saveSyncConfig}
+                />
+              </div>
+
+              <div className="mb-2">
+                <span className="text-[10px] text-muted-foreground block mb-0.5">{t("settings.syncWebDAVUsername")}</span>
+                <input
+                  type="text"
+                  className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                  value={syncWebdavUsername}
+                  onChange={(e) => setSyncWebdavUsername(e.target.value)}
+                  onBlur={saveSyncConfig}
+                />
+              </div>
+
+              <div className="mb-2">
+                <span className="text-[10px] text-muted-foreground block mb-0.5">{t("settings.syncWebDAVPassword")}</span>
+                <input
+                  type="password"
+                  className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                  value={syncWebdavPassword}
+                  onChange={(e) => setSyncWebdavPassword(e.target.value)}
+                  onBlur={saveSyncConfig}
+                />
+              </div>
+
+              <button
+                className={`text-xs px-3 py-1.5 rounded transition-colors ${
+                  syncTestStatus === "ok"
+                    ? "bg-green-600 text-white"
+                    : syncTestStatus === "error"
+                    ? "bg-red-600 text-white"
+                    : syncTestStatus === "testing"
+                    ? "bg-primary/50 text-primary-foreground animate-pulse"
+                    : "bg-primary text-primary-foreground hover:bg-primary/80"
+                }`}
+                onClick={testSyncConnection}
+                disabled={syncTestStatus === "testing" || !syncWebdavUrl.trim()}
+              >
+                {syncTestStatus === "testing"
+                  ? t("settings.syncTesting")
+                  : syncTestStatus === "ok"
+                  ? t("settings.syncConnOk")
+                  : syncTestStatus === "error"
+                  ? t("settings.syncConnFailed")
+                  : t("settings.syncTestConn")}
+              </button>
+            </div>
+
+            {/* LAN Section */}
+            <div className="px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground block mb-2">{t("settings.syncLAN")}</span>
+
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs text-foreground">{t("settings.syncLANEnabled")}</span>
+                <button
+                  onClick={() => {
+                    setSyncLanEnabled(!syncLanEnabled);
+                    setTimeout(saveSyncConfig, 0);
+                  }}
+                  className={`relative w-9 h-5 rounded-full transition-colors ${
+                    syncLanEnabled ? "bg-primary" : "bg-secondary"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                      syncLanEnabled ? "translate-x-4" : ""
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="mb-2">
+                <span className="text-[10px] text-muted-foreground block mb-0.5">{t("settings.syncDeviceName")}</span>
+                <input
+                  type="text"
+                  className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                  placeholder={t("settings.syncDeviceNamePlaceholder")}
+                  value={syncDeviceName}
+                  onChange={(e) => setSyncDeviceName(e.target.value)}
+                  onBlur={saveSyncConfig}
+                />
+              </div>
+            </div>
+
+            {/* Encryption Password */}
+            <div className="px-4 py-3">
+              <span className="text-sm text-foreground block mb-1">{t("settings.syncEncryption")}</span>
+              <span className="text-[10px] text-muted-foreground block mb-1">{t("settings.syncEncryptionDesc")}</span>
+              <input
+                type="password"
+                className="w-full bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                placeholder={t("settings.syncEncryptionPlaceholder")}
+                value={syncEncryptionPwd}
+                onChange={(e) => setSyncEncryptionPwd(e.target.value)}
+                onBlur={saveSyncConfig}
+              />
+            </div>
+          </>
         )}
       </div>
     </div>

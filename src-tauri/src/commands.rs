@@ -1,4 +1,6 @@
+use crate::ai;
 use crate::db::{Clip, Database, Snippet};
+use crate::sync::{self, WebDAVConfig};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri::tray::TrayIcon;
 use std::fs;
@@ -19,6 +21,9 @@ pub struct ClipFiltersState(pub Arc<Mutex<Vec<String>>>);
 
 /// Track whether clipboard monitoring is active
 pub struct MonitoringState(pub Arc<AtomicBool>);
+
+/// AI configuration state
+pub struct AIConfigState(pub Arc<Mutex<ai::AIConfig>>);
 
 #[tauri::command]
 pub fn get_clips(db: tauri::State<'_, Database>, offset: i64, limit: i64) -> Result<Vec<Clip>, String> {
@@ -303,6 +308,243 @@ pub fn register_shortcut(app: AppHandle) -> Result<(), String> {
     gs.register(*current).map_err(|e| format!("Failed to register: {}", e))?;
     Ok(())
 }
+
+// ── AI Commands ──
+
+#[tauri::command]
+pub fn ai_config_get(app: AppHandle) -> Result<ai::AIConfig, String> {
+    let state = app.state::<AIConfigState>();
+    let cfg = state.0.lock().map_err(|e| e.to_string())?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+pub fn ai_config_set(
+    app: AppHandle,
+    enabled: bool,
+    endpoint: String,
+    model: String,
+    api_key: String,
+) -> Result<(), String> {
+    let state = app.state::<AIConfigState>();
+    {
+        let mut cfg = state.0.lock().map_err(|e| e.to_string())?;
+        cfg.enabled = enabled;
+        cfg.endpoint = endpoint;
+        cfg.model = model;
+        cfg.api_key = api_key;
+    }
+    // Save to settings
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+    let cfg = state.0.lock().map_err(|e| e.to_string())?;
+    settings["ai"] = serde_json::json!({
+        "enabled": cfg.enabled,
+        "endpoint": cfg.endpoint,
+        "model": cfg.model,
+        "api_key": cfg.api_key,
+    });
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ai_test_connection(
+    endpoint: String,
+    model: String,
+    api_key: String,
+) -> Result<String, String> {
+    let cfg = ai::AIConfig {
+        enabled: true,
+        endpoint,
+        model,
+        api_key,
+    };
+    cfg.test_connection()
+}
+
+/// Semantic search using AI
+#[tauri::command]
+pub fn search_semantic(
+    app: AppHandle,
+    query: String,
+    clips_json: String, // JSON array of Clip objects
+) -> Result<String, String> {
+    let state = app.state::<AIConfigState>();
+    let cfg = state.0.lock().map_err(|e| e.to_string())?;
+
+    if !cfg.enabled {
+        return Err("AI search is not enabled".to_string());
+    }
+    if cfg.api_key.is_empty() {
+        return Err("API key is not configured".to_string());
+    }
+
+    let clips: Vec<Clip> =
+        serde_json::from_str(&clips_json).map_err(|e| format!("Failed to parse clips: {}", e))?;
+
+    // Build context from clips (max 20)
+    let clip_previews: Vec<(usize, String, String)> = clips
+        .iter()
+        .take(20)
+        .enumerate()
+        .map(|(i, c)| {
+            let preview = c
+                .content
+                .chars()
+                .take(150)
+                .collect::<String>();
+            (i + 1, c.clip_type.clone(), preview)
+        })
+        .collect();
+
+    let indices = cfg.semantic_search(&query, &clip_previews)?;
+
+    if indices.is_empty() {
+        return Ok("[]".to_string());
+    }
+
+    // Map indices back to clip IDs (indices are 1-based)
+    let matched_ids: Vec<String> = indices
+        .iter()
+        .filter_map(|&i| clips.get(i.saturating_sub(1)).map(|c| c.id.clone()))
+        .collect();
+
+    Ok(serde_json::to_string(&matched_ids).map_err(|e| e.to_string())?)
+}
+
+// ── Sync Commands ──
+
+#[tauri::command]
+pub fn sync_get_config(app: AppHandle) -> Result<sync::SyncConfig, String> {
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+
+    let webdav = if let Some(v) = settings["sync"]["webdav"].as_object() {
+        WebDAVConfig {
+            url: v.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            username: v.get("username").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            password: v.get("password").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            sync_dir: v.get("sync_dir").and_then(|x| x.as_str()).unwrap_or("/.clipray-sync/").to_string(),
+        }
+    } else {
+        WebDAVConfig::default()
+    };
+
+    Ok(sync::SyncConfig {
+        enabled: settings["sync"]["enabled"].as_bool().unwrap_or(false),
+        webdav,
+        lan_enabled: settings["sync"]["lan_enabled"].as_bool().unwrap_or(false),
+        device_name: settings["sync"]["device_name"].as_str().unwrap_or("My Device").to_string(),
+        encryption_password: settings["sync"]["encryption_password"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn sync_set_webdav(
+    app: AppHandle,
+    url: String,
+    username: String,
+    password: String,
+) -> Result<(), String> {
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+
+    settings["sync"]["webdav"] = serde_json::json!({
+        "url": url,
+        "username": username,
+        "password": password,
+        "sync_dir": "/.clipray-sync/",
+    });
+
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_test_webdav(
+    url: String,
+    username: String,
+    password: String,
+) -> Result<String, String> {
+    let cfg = WebDAVConfig {
+        url,
+        username,
+        password,
+        sync_dir: "/.clipray-sync/".to_string(),
+    };
+    cfg.test()
+}
+
+#[tauri::command]
+pub fn sync_set_lan(
+    app: AppHandle,
+    enabled: bool,
+    device_name: String,
+) -> Result<(), String> {
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+
+    settings["sync"]["lan_enabled"] = serde_json::json!(enabled);
+    settings["sync"]["device_name"] = serde_json::json!(device_name);
+
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_set_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+
+    settings["sync"]["enabled"] = serde_json::json!(enabled);
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_set_encryption_password(
+    app: AppHandle,
+    password: String,
+) -> Result<(), String> {
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+
+    settings["sync"]["encryption_password"] = serde_json::json!(password);
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 
 // ── Clip Type Filters ──
 
