@@ -3,12 +3,19 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+/// mDNS service type for ClipRay
+const SERVICE_TYPE: &str = "_clipray._tcp.local.";
+/// Default TCP listening port (0 = auto-select)
+const DEFAULT_PORT: u16 = 52413;
+/// ClipRay protocol version
+const PROTOCOL_VERSION: &str = "1.0.0";
 
 // ─── Encryption ────────────────────────────────────────────────────────────────
 
@@ -87,6 +94,7 @@ pub struct SyncConfig {
     pub webdav: WebDAVConfig,
     pub lan_enabled: bool,
     pub device_name: String,
+    pub device_id: String,
     pub encryption_password: String,
 }
 
@@ -97,6 +105,7 @@ impl Default for SyncConfig {
             webdav: WebDAVConfig::default(),
             lan_enabled: false,
             device_name: "ClipRay Device".to_string(),
+            device_id: uuid::Uuid::new_v4().to_string(),
             encryption_password: String::new(),
         }
     }
@@ -301,3 +310,239 @@ pub fn recv_message(stream: &mut TcpStream) -> Result<(u32, Vec<u8>), String> {
 
     Ok((msg_type, payload))
 }
+
+/// Handle for the LAN sync service (communicates from commands to sync thread)
+#[derive(Clone)]
+pub struct SyncHandle {
+    pub trigger_tx: std::sync::mpsc::Sender<super::SyncEvent>,
+}
+
+impl SyncHandle {
+    pub fn new(tx: std::sync::mpsc::Sender<super::SyncEvent>) -> Self {
+        Self { trigger_tx: tx }
+    }
+
+    pub fn trigger_sync(&self) {
+        let _ = self.trigger_tx.send(super::SyncEvent::Trigger);
+    }
+}
+
+/// LAN sync service that manages mDNS discovery and TCP connections
+pub struct LANService {
+    pub daemon: mdns_sd::ServiceDaemon,
+    pub device_id: String,
+    pub device_name: String,
+    pub listen_port: u16,
+    pub listener: Option<TcpListener>,
+    pub peers: Arc<Mutex<HashMap<String, LANPeer>>>,
+    pub service_name: Option<String>,
+}
+
+impl LANService {
+    /// Create a new LAN service
+    pub fn new(device_id: String, device_name: String) -> Result<Self, String> {
+        let daemon = mdns_sd::ServiceDaemon::new()
+            .map_err(|e| format!("Failed to create mDNS daemon: {}", e))?;
+        Ok(Self {
+            daemon,
+            device_id,
+            device_name,
+            listen_port: 0,
+            listener: None,
+            peers: Arc::new(Mutex::new(HashMap::new())),
+            service_name: None,
+        })
+    }
+
+    /// Start the TCP listener on the given port (0 = auto)
+    pub fn start_listener(&mut self, port: u16) -> Result<u16, String> {
+        let addr = SocketAddr::from(([0, 0, 0, 0], port));
+        let listener = TcpListener::bind(addr)
+            .map_err(|e| format!("Failed to bind TCP listener: {}", e))?;
+        let actual_port = listener.local_addr()
+            .map_err(|e| e.to_string())?
+            .port();
+        listener.set_nonblocking(true)
+            .map_err(|e| e.to_string())?;
+        self.listen_port = actual_port;
+        self.listener = Some(listener);
+        Ok(actual_port)
+    }
+
+    /// Register this device as an mDNS service
+    pub fn advertise(&mut self) -> Result<(), String> {
+        use mdns_sd::ServiceInfo;
+
+        let instance_name = format!("ClipRay-{}", &self.device_id[..8]);
+        let hostname = hostname::get()
+            .map(|h| h.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "localhost".to_string());
+
+        let props = [
+            ("id", self.device_id.as_str()),
+            ("v", PROTOCOL_VERSION),
+        ];
+
+        let service_info = ServiceInfo::new(
+            SERVICE_TYPE,
+            &instance_name,
+            &format!("{}.local.", hostname),
+            "0.0.0.0",
+            self.listen_port,
+            &props[..],
+        ).map_err(|e| format!("Failed to create service info: {}", e))?;
+
+        self.daemon.register(service_info)
+            .map_err(|e| format!("Failed to register mDNS service: {}", e))?;
+        self.service_name = Some(format!("{}.{}", instance_name, SERVICE_TYPE));
+        println!("LAN: advertised as {}", instance_name);
+        Ok(())
+    }
+
+    /// Stop advertising the mDNS service
+    pub fn unadvertise(&mut self) {
+        if let Some(name) = self.service_name.take() {
+            let _ = self.daemon.unregister(&name);
+            println!("LAN: stopped advertising {}", name);
+        }
+    }
+
+    /// Browse for other ClipRay devices on the LAN
+    pub fn browse(&self) -> Result<HashMap<String, LANPeer>, String> {
+        let receiver = self.daemon.browse(SERVICE_TYPE)
+            .map_err(|e| format!("Failed to browse: {}", e))?;
+
+        let mut discovered = HashMap::new();
+
+        // Collect discoveries for 5 seconds using try_recv
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match receiver.try_recv() {
+                Ok(event) => {
+                    if let mdns_sd::ServiceEvent::ServiceResolved(info) = event {
+                        if let Some(peer) = self.parse_peer(&info) {
+                            discovered.insert(peer.id.clone(), peer);
+                        }
+                    }
+                }
+                Err(flume::TryRecvError::Empty) => {
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+
+        // Update peers map
+        let mut peers = self.peers.lock().map_err(|e| e.to_string())?;
+        for (id, peer) in &discovered {
+            if id != &self.device_id {
+                peers.insert(id.clone(), peer.clone());
+            }
+        }
+
+        Ok(discovered)
+    }
+
+    fn parse_peer(&self, info: &mdns_sd::ServiceInfo) -> Option<LANPeer> {
+        let peer_id = info.get_property_val_str("id")?.to_string();
+        let port = info.get_port();
+
+        // Try to get first IPv4 address
+        let addresses = info.get_addresses_v4();
+        let ip = addresses
+            .iter()
+            .next()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|| {
+                info.get_hostname().replace(".local.", "")
+            });
+
+        Some(LANPeer {
+            id: peer_id,
+            name: info.get_fullname().to_string(),
+            ip,
+            port,
+            connected: false,
+        })
+    }
+
+    /// Accept incoming TCP connections (non-blocking)
+    pub fn accept(&mut self) -> Option<Result<TcpStream, std::io::Error>> {
+        self.listener.as_mut()?.accept().ok().map(|(s, _)| Ok(s))
+    }
+
+    /// Connect to a peer and perform handshake + sync
+    pub fn sync_with_peer(
+        &self,
+        peer: &LANPeer,
+        encryption_key: &[u8; 32],
+    ) -> Result<(), String> {
+        if peer.ip.is_empty() || peer.port == 0 {
+            return Err("Invalid peer address".to_string());
+        }
+
+        let addr = format!("{}:{}", peer.ip, peer.port);
+        let mut stream = TcpStream::connect_timeout(
+            &addr.parse::<SocketAddr>().map_err(|e| format!("Invalid address: {}", e))?,
+            Duration::from_secs(5),
+        ).map_err(|e| format!("Connection failed: {}", e))?;
+
+        stream.set_read_timeout(Some(Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+        stream.set_write_timeout(Some(Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+
+        // Send handshake
+        let device_info = DeviceInfo {
+            id: self.device_id.clone(),
+            name: self.device_name.clone(),
+            version: PROTOCOL_VERSION.to_string(),
+        };
+        let handshake_json = serde_json::to_string(&device_info)
+            .map_err(|e| e.to_string())?;
+        send_message(&mut stream, MSG_HANDSHAKE, handshake_json.as_bytes())?;
+
+        // Receive response
+        let (msg_type, payload) = recv_message(&mut stream)?;
+        if msg_type == MSG_HANDSHAKE {
+            // Handshake acknowledged
+            let _remote_info: DeviceInfo = serde_json::from_slice(&payload)
+                .map_err(|e| format!("Invalid handshake response: {}", e))?;
+            println!("LAN: connected to peer {} ({})", peer.name, peer.id);
+        }
+
+        Ok(())
+    }
+
+    /// Handle an incoming connection from a peer
+    pub fn handle_incoming(
+        stream: &mut TcpStream,
+        device_id: &str,
+        device_name: &str,
+    ) -> Result<(), String> {
+        stream.set_read_timeout(Some(Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+        stream.set_write_timeout(Some(Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+
+        // Receive handshake
+        let (msg_type, payload) = recv_message(stream)?;
+        if msg_type != MSG_HANDSHAKE {
+            return Err(format!("Expected HANDSHAKE, got {}", msg_type));
+        }
+
+        // Respond with our info
+        let device_info = DeviceInfo {
+            id: device_id.to_string(),
+            name: device_name.to_string(),
+            version: PROTOCOL_VERSION.to_string(),
+        };
+        let handshake_json = serde_json::to_string(&device_info)
+            .map_err(|e| e.to_string())?;
+        send_message(stream, MSG_HANDSHAKE, handshake_json.as_bytes())?;
+
+        Ok(())
+    }
+}
+

@@ -25,6 +25,35 @@ pub enum SyncEvent {
     Trigger,               // manual trigger
 }
 
+/// Get or create a device ID for this device
+fn get_device_id(data_dir: &std::path::PathBuf) -> String {
+    let settings_path = data_dir.join("settings.json");
+    if settings_path.exists() {
+        if let Ok(content) = std::fs::read_to_string(&settings_path) {
+            if let Ok(settings) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Some(id) = settings.get("sync")
+                    .and_then(|s| s.get("device_id"))
+                    .and_then(|x| x.as_str()) {
+                    return id.to_string();
+                }
+            }
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    // Save it
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        std::fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|c| serde_json::from_str(&c).ok())
+            .unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+    settings["sync"]["device_id"] = serde_json::json!(id);
+    let _ = std::fs::write(&settings_path, settings.to_string());
+    id
+}
+
 /// Sync state: running flag + config
 pub struct SyncState {
     pub running: Arc<AtomicBool>,
@@ -181,6 +210,9 @@ pub fn run() {
             // Load sync config
             let sync_cfg: SyncConfig = {
                 if let Some(v) = settings.get("sync") {
+                    let device_id = v.get("device_id").and_then(|x| x.as_str())
+                        .map(String::from)
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                     SyncConfig {
                         enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false),
                         webdav: v.get("webdav").map(|w| WebDAVConfig {
@@ -191,6 +223,7 @@ pub fn run() {
                         }).unwrap_or_default(),
                         lan_enabled: v.get("lan_enabled").and_then(|x| x.as_bool()).unwrap_or(false),
                         device_name: v.get("device_name").and_then(|x| x.as_str()).unwrap_or("ClipRay Device").to_string(),
+                        device_id,
                         encryption_password: v.get("encryption_password").and_then(|x| x.as_str()).unwrap_or("").to_string(),
                     }
                 } else {
@@ -208,6 +241,10 @@ pub fn run() {
             let sync_running_for_thread = sync_running.clone();
             let app_data_dir_sync = app_data_dir.clone();
             std::thread::spawn(move || {
+                // Initialize LAN service if enabled
+                let mut lan_service: Option<sync::LANService> = None;
+                let mut lan_browse_counter = 0u32;
+
                 loop {
                     match sync_rx.recv_timeout(Duration::from_secs(30)) {
                         Ok(SyncEvent::ClipAdded(_)) | Ok(SyncEvent::Trigger) | Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -218,16 +255,86 @@ pub fn run() {
                                 Ok(c) => c.clone(),
                                 Err(_) => continue,
                             };
-                            if !cfg.enabled || cfg.webdav.url.is_empty() {
-                                continue;
+
+                            // WebDAV sync
+                            if cfg.enabled && !cfg.webdav.url.is_empty() {
+                                if let Err(e) = perform_sync(&cfg, &app_data_dir_sync) {
+                                    eprintln!("Sync error (WebDAV): {}", e);
+                                }
                             }
-                            // Perform sync
-                            if let Err(e) = perform_sync(&cfg, &app_data_dir_sync) {
-                                eprintln!("Sync error: {}", e);
+
+                            // LAN sync
+                            if cfg.lan_enabled {
+                                // Ensure LAN service is initialized
+                                if lan_service.is_none() {
+                                    match sync::LANService::new(
+                                        cfg.device_id.clone(),
+                                        cfg.device_name.clone(),
+                                    ) {
+                                        Ok(mut svc) => {
+                                            if let Ok(port) = svc.start_listener(52413) {
+                                                println!("LAN: listening on port {}", port);
+                                                if let Err(e) = svc.advertise() {
+                                                    eprintln!("LAN: advertise failed: {}", e);
+                                                }
+                                                lan_service = Some(svc);
+                                            }
+                                        }
+                                        Err(e) => eprintln!("LAN: init failed: {}", e),
+                                    }
+                                }
+
+                                // Handle incoming connections
+                                if let Some(ref mut svc) = lan_service {
+                                    if let Some(result) = svc.accept() {
+                                        match result {
+                                            Ok(mut stream) => {
+                                                let _ = sync::LANService::handle_incoming(
+                                                    &mut stream,
+                                                    &svc.device_id,
+                                                    &svc.device_name,
+                                                );
+                                            }
+                                            Err(e) => eprintln!("LAN: accept error: {}", e),
+                                        }
+                                    }
+
+                                    // Browse for peers every 6 iterations (3 minutes)
+                                    lan_browse_counter += 1;
+                                    if lan_browse_counter >= 6 {
+                                        lan_browse_counter = 0;
+                                        match svc.browse() {
+                                            Ok(peers) => {
+                                                for (_, peer) in peers {
+                                                    if peer.id != svc.device_id {
+                                                        let password = if cfg.encryption_password.is_empty() {
+                                                            &cfg.webdav.password
+                                                        } else {
+                                                            &cfg.encryption_password
+                                                        };
+                                                        if !password.is_empty() {
+                                                            let salt = b"ClipRay-Sync-v1";
+                                                            let key: [u8; 32] = sync::derive_key(password, salt);
+                                                            if let Err(e) = svc.sync_with_peer(&peer, &key) {
+                                                                eprintln!("LAN: sync with {} failed: {}", peer.name, e);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Err(e) => eprintln!("LAN: browse failed: {}", e),
+                                        }
+                                    }
+                                }
+                            } else {
+                                // LAN disabled - clean up
+                                if let Some(ref mut svc) = lan_service {
+                                    svc.unadvertise();
+                                }
+                                lan_service = None;
                             }
                         }
                         Ok(SyncEvent::ClipDeleted(_)) => {
-                            // For now, just trigger a sync on delete too
                             if sync_running_for_thread.load(Ordering::Relaxed) {
                                 let cfg = match sync_cfg_for_thread.lock() {
                                     Ok(c) => c.clone(),
@@ -235,13 +342,18 @@ pub fn run() {
                                 };
                                 if cfg.enabled && !cfg.webdav.url.is_empty() {
                                     if let Err(e) = perform_sync(&cfg, &app_data_dir_sync) {
-                                        eprintln!("Sync error: {}", e);
+                                        eprintln!("Sync error (WebDAV): {}", e);
                                     }
                                 }
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
+                }
+
+                // Cleanup
+                if let Some(ref mut svc) = lan_service {
+                    svc.unadvertise();
                 }
             });
 

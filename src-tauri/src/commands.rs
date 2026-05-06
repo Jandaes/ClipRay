@@ -447,6 +447,7 @@ pub fn sync_get_config(app: AppHandle) -> Result<sync::SyncConfig, String> {
         webdav,
         lan_enabled: settings["sync"]["lan_enabled"].as_bool().unwrap_or(false),
         device_name: settings["sync"]["device_name"].as_str().unwrap_or("My Device").to_string(),
+        device_id: settings["sync"]["device_id"].as_str().unwrap_or(&uuid::Uuid::new_v4().to_string()).to_string(),
         encryption_password: settings["sync"]["encryption_password"].as_str().unwrap_or("").to_string(),
     })
 }
