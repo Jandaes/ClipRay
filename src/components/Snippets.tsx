@@ -191,11 +191,30 @@ function Snippets({ onClose }: { onClose: () => void }) {
           <div className="flex gap-2">
             <input
               type="text"
+              list="lang-presets"
               className="flex-1 bg-secondary text-sm text-foreground px-2 py-1 rounded outline-none placeholder:text-muted-foreground"
               placeholder={t("snippets.language", "Language")}
               value={language}
               onChange={(e) => setLanguage(e.target.value)}
             />
+            <datalist id="lang-presets">
+              <option value="javascript" />
+              <option value="typescript" />
+              <option value="python" />
+              <option value="rust" />
+              <option value="go" />
+              <option value="java" />
+              <option value="c" />
+              <option value="cpp" />
+              <option value="bash" />
+              <option value="sql" />
+              <option value="html" />
+              <option value="css" />
+              <option value="json" />
+              <option value="yaml" />
+              <option value="toml" />
+              <option value="plaintext" />
+            </datalist>
             <input
               type="text"
               className="flex-1 bg-secondary text-sm text-foreground px-2 py-1 rounded outline-none placeholder:text-muted-foreground"

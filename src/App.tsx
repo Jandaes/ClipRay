@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "react-i18next";
 import hljs from "highlight.js/lib/core";
 import javascript from "highlight.js/lib/languages/javascript";
@@ -68,6 +69,7 @@ function ClipItem({
   onTogglePin,
   onHover,
   onSaveSnippet,
+  index,
 }: {
   clip: Clip;
   selected: boolean;
@@ -77,6 +79,7 @@ function ClipItem({
   onTogglePin: (id: string) => void;
   onHover: (clip: Clip, rect: DOMRect) => void;
   onSaveSnippet: (clip: Clip) => void;
+  index: number;
 }) {
   const { t } = useTranslation();
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -116,7 +119,7 @@ function ClipItem({
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      <div className="flex items-center gap-2 px-3 h-8">
+      <div className="relative flex items-center gap-2 px-3 h-8">
         {clip.is_pinned && (
           <span className="text-[10px] text-yellow-500 flex-shrink-0">&#x1F4CC;</span>
         )}
@@ -133,11 +136,16 @@ function ClipItem({
             <span className="text-sm text-muted-foreground italic">{t("clipTypes.image", "Image")}</span>
           </div>
         ) : (
-          <p className="flex-1 text-sm font-mono text-foreground truncate">
+          <p className="flex-1 text-sm font-mono text-foreground truncate pr-2">
             {preview}
           </p>
         )}
-        <div className="flex-shrink-0 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+        {index < 9 && !isImage && (
+          <span className="text-[10px] text-muted-foreground/40 font-mono flex-shrink-0 ml-auto">
+            {index + 1}
+          </span>
+        )}
+        <div className="absolute right-1 top-0 bottom-0 flex items-center gap-1 bg-gradient-to-l from-background via-background/95 to-transparent pl-4 opacity-0 group-hover:opacity-100 transition-opacity">
           <button
             className="text-[10px] px-1.5 py-0.5 rounded bg-primary text-primary-foreground hover:bg-primary/80"
             onClick={(e) => { e.stopPropagation(); onPaste(clip.content); }}
@@ -197,10 +205,12 @@ function DetailPanel({
   clip,
   itemRect,
   onClose,
+  onPanelEnter,
 }: {
   clip: Clip;
   itemRect: DOMRect;
   onClose: () => void;
+  onPanelEnter?: () => void;
 }) {
   const { i18n } = useTranslation();
   const [imageSrc, setImageSrc] = useState<string | null>(null);
@@ -227,7 +237,7 @@ function DetailPanel({
     <div
       className="fixed z-50"
       style={{ left, top, width: panelW, maxHeight: panelH }}
-      onMouseEnter={(e) => e.stopPropagation()}
+      onMouseEnter={(e) => { e.stopPropagation(); onPanelEnter?.(); }}
       onMouseLeave={onClose}
     >
       <div className="bg-popover border border-border rounded-lg shadow-xl overflow-hidden flex flex-col">
@@ -279,6 +289,7 @@ function App() {
   const [hoveredClip, setHoveredClip] = useState<{ clip: Clip; rect: DOMRect } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const unhoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => inputRef.current?.focus(), 50);
@@ -363,6 +374,13 @@ function App() {
           if (clips[selectedIndex]) togglePin(clips[selectedIndex].id);
         }
         break;
+      case "1": case "2": case "3": case "4": case "5": case "6": case "7": case "8": case "9": {
+        if (inInput) break;
+        e.preventDefault();
+        const idx = parseInt(e.key) - 1;
+        if (clips[idx]) handlePaste(clips[idx].content);
+        break;
+      }
     }
   }, [showSettings, clips, selectedIndex, handlePaste, deleteClip, togglePin]);
 
@@ -372,11 +390,21 @@ function App() {
   }, [selectedIndex]);
 
   return (
-    <div
-      className="relative flex flex-col h-screen bg-background/80 backdrop-blur-xl rounded-xl overflow-hidden select-none"
-      onKeyDown={handleKeyDown}
-      tabIndex={0}
-    >
+    <div className="relative h-screen select-none">
+      {/* Resize handles for frameless window */}
+      <div className="absolute top-0 left-2 right-2 h-1 cursor-n-resize z-10" onMouseDown={() => getCurrentWindow().startResizeDragging("North")} />
+      <div className="absolute bottom-0 left-2 right-2 h-1 cursor-s-resize z-10" onMouseDown={() => getCurrentWindow().startResizeDragging("South")} />
+      <div className="absolute left-0 top-2 bottom-2 w-1 cursor-w-resize z-10" onMouseDown={() => getCurrentWindow().startResizeDragging("West")} />
+      <div className="absolute right-0 top-2 bottom-2 w-1 cursor-e-resize z-10" onMouseDown={() => getCurrentWindow().startResizeDragging("East")} />
+      <div className="absolute top-0 left-0 w-2 h-2 cursor-nw-resize z-10" onMouseDown={() => getCurrentWindow().startResizeDragging("NorthWest")} />
+      <div className="absolute top-0 right-0 w-2 h-2 cursor-ne-resize z-10" onMouseDown={() => getCurrentWindow().startResizeDragging("NorthEast")} />
+      <div className="absolute bottom-0 left-0 w-2 h-2 cursor-sw-resize z-10" onMouseDown={() => getCurrentWindow().startResizeDragging("SouthWest")} />
+      <div className="absolute bottom-0 right-0 w-2 h-2 cursor-se-resize z-10" onMouseDown={() => getCurrentWindow().startResizeDragging("SouthEast")} />
+      <div
+        className="flex flex-col h-full bg-background/80 backdrop-blur-xl rounded-xl overflow-hidden"
+        onKeyDown={handleKeyDown}
+        tabIndex={0}
+      >
       {showSettings ? (
         <Settings onClose={() => setShowSettings(false)} onOpenSnippets={() => { setShowSettings(false); setShowSnippets(true); }} />
       ) : showSnippets ? (
@@ -386,8 +414,7 @@ function App() {
       ) : (
         <>
           {/* Drag region + Search Bar */}
-          <div className="flex items-center border-b border-border px-3 py-2">
-            <div data-tauri-drag-region className="w-4 h-6 cursor-grab" />
+          <div className="flex items-center border-b border-border px-3 py-2" onMouseDown={() => getCurrentWindow().startDragging()}>
             <svg className="w-4 h-4 text-muted-foreground mr-2 flex-shrink-0"
               fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
@@ -428,7 +455,14 @@ function App() {
           </div>
 
           {/* Clip List */}
-          <div ref={listRef} className="flex-1 overflow-y-auto">
+          <div ref={listRef} className="flex-1 overflow-y-auto"
+            onMouseLeave={() => {
+              unhoverTimerRef.current = setTimeout(() => setHoveredClip(null), 150);
+            }}
+            onMouseEnter={() => {
+              if (unhoverTimerRef.current) clearTimeout(unhoverTimerRef.current);
+            }}
+          >
             {clips.length === 0 ? (
               <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
                 {query ? t("panel.noResults") : t("panel.emptyState")}
@@ -445,6 +479,7 @@ function App() {
                   onTogglePin={togglePin}
                   onHover={(c, rect) => setHoveredClip({ clip: c, rect })}
                   onSaveSnippet={handleSaveSnippet}
+                  index={index}
                 />
               ))
             )}
@@ -456,6 +491,9 @@ function App() {
               clip={hoveredClip.clip}
               itemRect={hoveredClip.rect}
               onClose={() => setHoveredClip(null)}
+              onPanelEnter={() => {
+                if (unhoverTimerRef.current) clearTimeout(unhoverTimerRef.current);
+              }}
             />
           )}
 
@@ -465,6 +503,7 @@ function App() {
             <div className="flex gap-3 items-center">
               <span><kbd className="px-1 bg-secondary rounded">↑↓</kbd> {t("footer.navigate")}</span>
               <span><kbd className="px-1 bg-secondary rounded">Enter</kbd> {t("footer.pasteAction")}</span>
+              <span><kbd className="px-1 bg-secondary rounded">1-9</kbd> {t("footer.quickPaste")}</span>
               <span><kbd className="px-1 bg-secondary rounded">Esc</kbd> {t("footer.close")}</span>
               <button className="hover:text-destructive transition-colors" onClick={clearClips}>
                 {t("panel.clearAll")}
@@ -473,6 +512,7 @@ function App() {
           </div>
         </>
       )}
+      </div>
     </div>
   );
 }

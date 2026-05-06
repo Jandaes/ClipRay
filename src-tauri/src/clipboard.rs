@@ -1,6 +1,6 @@
 use arboard::Clipboard;
 use sha2::{Digest, Sha256};
-use std::sync::mpsc;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -14,11 +14,15 @@ pub enum ClipboardEvent {
 pub struct ClipboardMonitor;
 
 impl ClipboardMonitor {
-    pub fn start(tx: mpsc::Sender<ClipboardEvent>) {
+    pub fn start(tx: mpsc::Sender<ClipboardEvent>, monitoring: Arc<AtomicBool>) {
         thread::spawn(move || {
             let mut last_hash = String::new();
 
             loop {
+                if !monitoring.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
                 match Clipboard::new() {
                     Ok(mut clipboard) => {
                         // Try text first

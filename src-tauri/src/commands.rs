@@ -1,11 +1,20 @@
 use crate::db::{Clip, Database, Snippet};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use std::fs;
-use std::sync::Mutex;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
 /// Track the currently registered shortcut so we can unregister it
 pub struct CurrentShortcut(pub Mutex<Shortcut>);
+
+/// Track history limit (0 = unlimited). Shared between Tauri state and background thread.
+pub struct HistoryLimitState(pub Arc<Mutex<i64>>);
+
+/// Track which clip types to capture (e.g., ["text", "code", "link", "file", "image"])
+pub struct ClipFiltersState(pub Arc<Mutex<Vec<String>>>);
+
+/// Track whether clipboard monitoring is active
+pub struct MonitoringState(pub Arc<AtomicBool>);
 
 #[tauri::command]
 pub fn get_clips(db: tauri::State<'_, Database>, offset: i64, limit: i64) -> Result<Vec<Clip>, String> {
@@ -223,6 +232,137 @@ pub fn render_snippet(template: String, variables: std::collections::HashMap<Str
         result = result.replace(&placeholder, &value);
     }
     Ok(result)
+}
+
+// ── History Limit ──
+
+#[tauri::command]
+pub fn get_history_limit(app: AppHandle) -> Result<i64, String> {
+    let state = app.state::<HistoryLimitState>();
+    let limit = state.0.lock().map_err(|e| e.to_string())?;
+    Ok(*limit)
+}
+
+#[tauri::command]
+pub fn set_history_limit(app: AppHandle, limit: i64) -> Result<(), String> {
+    // Update state
+    let state = app.state::<HistoryLimitState>();
+    {
+        let mut l = state.0.lock().map_err(|e| e.to_string())?;
+        *l = limit;
+    }
+    // Save to settings
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+    settings["historyLimit"] = serde_json::json!(limit);
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ── Monitoring Control ──
+
+#[tauri::command]
+pub fn is_monitoring(app: AppHandle) -> Result<bool, String> {
+    let state = app.state::<MonitoringState>();
+    Ok(state.0.load(Ordering::Relaxed))
+}
+
+#[tauri::command]
+pub fn toggle_monitoring(app: AppHandle) -> Result<bool, String> {
+    let state = app.state::<MonitoringState>();
+    let prev = state.0.fetch_xor(true, Ordering::Relaxed);
+    Ok(!prev)
+}
+
+/// Temporarily unregister the current shortcut (for recording mode)
+#[tauri::command]
+pub fn unregister_shortcut(app: AppHandle) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let current = app.state::<CurrentShortcut>();
+    if let Ok(old) = current.0.lock() {
+        let _ = gs.unregister(*old);
+    }
+    Ok(())
+}
+
+/// Re-register the current shortcut after recording mode
+#[tauri::command]
+pub fn register_shortcut(app: AppHandle) -> Result<(), String> {
+    let shortcut = app.state::<CurrentShortcut>();
+    let current = shortcut.0.lock().map_err(|e| e.to_string())?;
+    let gs = app.global_shortcut();
+    gs.register(*current).map_err(|e| format!("Failed to register: {}", e))?;
+    Ok(())
+}
+
+// ── Clip Type Filters ──
+
+#[tauri::command]
+pub fn get_clip_filters(app: AppHandle) -> Result<Vec<String>, String> {
+    let state = app.state::<ClipFiltersState>();
+    let filters = state.0.lock().map_err(|e| e.to_string())?;
+    Ok(filters.clone())
+}
+
+#[tauri::command]
+pub fn set_clip_filters(app: AppHandle, filters: Vec<String>) -> Result<(), String> {
+    let state = app.state::<ClipFiltersState>();
+    {
+        let mut f = state.0.lock().map_err(|e| e.to_string())?;
+        *f = filters.clone();
+    }
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+    settings["clipFilters"] = serde_json::json!(filters);
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ── Storage Size ──
+
+#[tauri::command]
+pub fn get_storage_size(app: AppHandle) -> Result<String, String> {
+    let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let db_path = app_data_dir.join("clipray.db");
+    let images_dir = app_data_dir.join("images");
+
+    let mut total: u64 = 0;
+    if db_path.exists() {
+        total += std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    }
+    if images_dir.exists() {
+        if let Ok(entries) = std::fs::read_dir(&images_dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    total += meta.len();
+                }
+            }
+        }
+    }
+
+    Ok(format_size(total))
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{} B", bytes)
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
 }
 
 /// Save a clip as a snippet

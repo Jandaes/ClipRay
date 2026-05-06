@@ -19,7 +19,9 @@
         "decorations": false,
         "alwaysOnTop": true,
         "center": true,
-        "resizable": false,
+        "resizable": true,
+        "minWidth": 400,
+        "minHeight": 300,
         "skipTaskbar": true,
         "visible": false
       }

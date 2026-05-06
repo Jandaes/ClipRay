@@ -5,21 +5,45 @@ import { useTheme, type Theme } from "../hooks/useTheme";
 import { useLanguage, type Language } from "../hooks/useLanguage";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 
+type TabKey = "general" | "storage" | "appearance" | "advanced";
+
+const CLIP_TYPES = ["text", "code", "link", "file", "image"] as const;
+
 function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnippets?: () => void }) {
   const { t } = useTranslation();
   const { theme, setTheme } = useTheme();
   const { language, setLanguage } = useLanguage();
+  const [activeTab, setActiveTab] = useState<TabKey>("general");
   const [autoStart, setAutoStart] = useState(false);
   const [shortcutDisplay, setShortcutDisplay] = useState("⌘⇧V");
   const [recording, setRecording] = useState(false);
+  const [historyLimit, setHistoryLimit] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [clipFilters, setClipFilters] = useState<string[]>(CLIP_TYPES.map(String));
+  const [storageSize, setStorageSize] = useState("...");
   const recordRef = useRef<HTMLButtonElement>(null);
+  const savedShortcutRef = useRef("Command+Shift+V");
 
   useEffect(() => {
     isEnabled().then(setAutoStart).catch(() => {});
     invoke<string>("get_current_shortcut").then((s) => {
       setShortcutDisplay(formatShortcut(s));
+      savedShortcutRef.current = s;
     }).catch(() => {});
+    invoke<number>("get_history_limit").then(setHistoryLimit).catch(() => {});
+    invoke<boolean>("is_monitoring").then((monitoring) => {
+      setPaused(!monitoring);
+    }).catch(() => {});
+    invoke<string[]>("get_clip_filters").then(setClipFilters).catch(() => {});
+    invoke<string>("get_storage_size").then(setStorageSize).catch(() => {});
   }, []);
+
+  // Refresh storage size when switching to storage tab
+  useEffect(() => {
+    if (activeTab === "storage") {
+      invoke<string>("get_storage_size").then(setStorageSize).catch(() => {});
+    }
+  }, [activeTab]);
 
   const toggleAutoStart = async () => {
     try {
@@ -35,6 +59,37 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
     }
   };
 
+  const handleHistoryLimitChange = async (val: number) => {
+    setHistoryLimit(val);
+    try {
+      await invoke("set_history_limit", { limit: val });
+    } catch (e) {
+      console.error("Failed to set history limit:", e);
+    }
+  };
+
+  const toggleMonitoring = async () => {
+    try {
+      const newMonitoring = await invoke<boolean>("toggle_monitoring");
+      setPaused(!newMonitoring);
+    } catch (e) {
+      console.error("Failed to toggle monitoring:", e);
+    }
+  };
+
+  const toggleClipFilter = async (type: string) => {
+    const newFilters = clipFilters.includes(type)
+      ? clipFilters.filter((f) => f !== type)
+      : [...clipFilters, type];
+    if (newFilters.length === 0) return; // at least one must be enabled
+    setClipFilters(newFilters);
+    try {
+      await invoke("set_clip_filters", { filters: newFilters });
+    } catch (e) {
+      console.error("Failed to set clip filters:", e);
+    }
+  };
+
   const formatShortcut = (s: string): string => {
     return s
       .replace(/Command/g, "⌘").replace(/Cmd/g, "⌘")
@@ -43,11 +98,26 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
       .replace(/\+/g, "");
   };
 
+  const startRecording = async () => {
+    try {
+      await invoke("unregister_shortcut");
+    } catch (e) {
+      console.error("Failed to unregister shortcut:", e);
+    }
+    setRecording(true);
+  };
+
   const handleShortcutKeyDown = useCallback(async (e: React.KeyboardEvent) => {
     e.preventDefault();
     e.stopPropagation();
 
     if (e.key === "Escape") {
+      try {
+        await invoke("update_shortcut", { shortcutStr: savedShortcutRef.current });
+        setShortcutDisplay(formatShortcut(savedShortcutRef.current));
+      } catch (err) {
+        console.error("Failed to re-register shortcut:", err);
+      }
       setRecording(false);
       return;
     }
@@ -57,7 +127,6 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
     if (e.shiftKey) parts.push("Shift");
     if (e.altKey) parts.push("Alt");
 
-    // Only register if a main key is pressed with at least one modifier
     const mainKey = e.key.length === 1 ? e.key.toUpperCase() : null;
     if (mainKey && parts.length > 0) {
       parts.push(mainKey);
@@ -65,6 +134,7 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
       try {
         await invoke("update_shortcut", { shortcutStr });
         setShortcutDisplay(formatShortcut(shortcutStr));
+        savedShortcutRef.current = shortcutStr;
         setRecording(false);
       } catch (err) {
         console.error("Failed to update shortcut:", err);
@@ -83,6 +153,13 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
     { value: "zh", label: "中文" },
   ];
 
+  const tabs: { key: TabKey; label: string }[] = [
+    { key: "general", label: t("settings.tabGeneral") },
+    { key: "storage", label: t("settings.tabStorage") },
+    { key: "appearance", label: t("settings.tabAppearance") },
+    { key: "advanced", label: t("settings.tabAdvanced") },
+  ];
+
   return (
     <div className="flex flex-col h-screen bg-background select-none">
       {/* Header */}
@@ -96,106 +173,194 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
         </button>
       </div>
 
-      {/* Settings List */}
-      <div className="flex-1 overflow-y-auto">
-        {/* Language */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <span className="text-sm text-foreground">{t("settings.language")}</span>
-          <div className="flex gap-1">
-            {langOptions.map((opt) => (
-              <button
-                key={opt.value}
-                className={`text-xs px-2.5 py-1 rounded transition-colors ${
-                  language === opt.value
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary text-secondary-foreground hover:bg-accent"
-                }`}
-                onClick={() => setLanguage(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Theme */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <span className="text-sm text-foreground">{t("settings.theme")}</span>
-          <div className="flex gap-1">
-            {themeOptions.map((opt) => (
-              <button
-                key={opt.value}
-                className={`text-xs px-2.5 py-1 rounded transition-colors ${
-                  theme === opt.value
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary text-secondary-foreground hover:bg-accent"
-                }`}
-                onClick={() => setTheme(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Shortcut */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <span className="text-sm text-foreground">{t("settings.shortcut")}</span>
-          {recording ? (
-            <button
-              ref={recordRef}
-              className="text-xs px-2.5 py-1 rounded bg-primary text-primary-foreground animate-pulse"
-              onKeyDown={handleShortcutKeyDown}
-              autoFocus
-              onBlur={() => setRecording(false)}
-            >
-              {t("settings.pressKeys", "Press keys...")}
-            </button>
-          ) : (
-            <button
-              className="text-xs px-2 py-1 bg-secondary text-secondary-foreground rounded font-mono hover:bg-accent transition-colors"
-              onClick={() => setRecording(true)}
-            >
-              {shortcutDisplay}
-            </button>
-          )}
-        </div>
-
-        {/* Auto-start */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <span className="text-sm text-foreground">{t("settings.autoStart")}</span>
+      {/* Tabs */}
+      <div className="flex border-b border-border">
+        {tabs.map((tab) => (
           <button
-            onClick={toggleAutoStart}
-            className={`relative w-9 h-5 rounded-full transition-colors ${
-              autoStart ? "bg-primary" : "bg-secondary"
+            key={tab.key}
+            className={`flex-1 text-xs py-2 transition-colors ${
+              activeTab === tab.key
+                ? "text-foreground border-b-2 border-primary"
+                : "text-muted-foreground hover:text-foreground"
             }`}
+            onClick={() => setActiveTab(tab.key)}
           >
-            <span
-              className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
-                autoStart ? "translate-x-4" : ""
-              }`}
-            />
+            {tab.label}
           </button>
-        </div>
+        ))}
+      </div>
 
-        {/* Snippets */}
-        {onOpenSnippets && (
+      {/* Tab Content */}
+      <div className="flex-1 overflow-y-auto">
+        {activeTab === "general" && (
+          <>
+            {/* Language */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground">{t("settings.language")}</span>
+              <div className="flex gap-1">
+                {langOptions.map((opt) => (
+                  <button
+                    key={opt.value}
+                    className={`text-xs px-2.5 py-1 rounded transition-colors ${
+                      language === opt.value
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-secondary text-secondary-foreground hover:bg-accent"
+                    }`}
+                    onClick={() => setLanguage(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Shortcut */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground">{t("settings.shortcut")}</span>
+              {recording ? (
+                <button
+                  ref={recordRef}
+                  className="text-xs px-2.5 py-1 rounded bg-primary text-primary-foreground animate-pulse"
+                  onKeyDown={handleShortcutKeyDown}
+                  autoFocus
+                  onBlur={() => setRecording(false)}
+                >
+                  {t("settings.pressKeys", "Press keys...")}
+                </button>
+              ) : (
+                <button
+                  className="text-xs px-2 py-1 bg-secondary text-secondary-foreground rounded font-mono hover:bg-accent transition-colors"
+                  onClick={startRecording}
+                >
+                  {shortcutDisplay}
+                </button>
+              )}
+            </div>
+
+            {/* Auto-start */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground">{t("settings.autoStart")}</span>
+              <button
+                onClick={toggleAutoStart}
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  autoStart ? "bg-primary" : "bg-secondary"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                    autoStart ? "translate-x-4" : ""
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Pause Monitoring */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground">{t("settings.pauseMonitor")}</span>
+              <button
+                onClick={toggleMonitoring}
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  paused ? "bg-primary" : "bg-secondary"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                    paused ? "translate-x-4" : ""
+                  }`}
+                />
+              </button>
+            </div>
+          </>
+        )}
+
+        {activeTab === "storage" && (
+          <>
+            {/* History Limit */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground">{t("settings.historyLimit")}</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={9999}
+                  className="w-16 bg-secondary text-sm text-foreground px-2 py-1 rounded outline-none text-right"
+                  value={historyLimit}
+                  onChange={(e) => handleHistoryLimitChange(parseInt(e.target.value) || 0)}
+                />
+                <span className="text-[10px] text-muted-foreground">{t("settings.historyUnlimited")}</span>
+              </div>
+            </div>
+
+            {/* Storage Used */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground">{t("settings.storageUsed")}</span>
+              <span className="text-xs text-muted-foreground font-mono">{storageSize}</span>
+            </div>
+
+            {/* Clip Type Filters */}
+            <div className="px-4 py-3 border-b border-border">
+              <span className="text-sm text-foreground block mb-2">{t("settings.clipFilters")}</span>
+              <div className="flex flex-wrap gap-2">
+                {CLIP_TYPES.map((type) => (
+                  <label
+                    key={type}
+                    className="flex items-center gap-1.5 text-xs text-foreground cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      className="w-3.5 h-3.5 accent-primary"
+                      checked={clipFilters.includes(type)}
+                      onChange={() => toggleClipFilter(type)}
+                    />
+                    {t(`clipTypes.${type}`, type)}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Snippets */}
+            {onOpenSnippets && (
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                <span className="text-sm text-foreground">{t("snippets.title", "Snippets")}</span>
+                <button
+                  className="text-xs px-2.5 py-1 rounded bg-secondary text-secondary-foreground hover:bg-accent transition-colors"
+                  onClick={onOpenSnippets}
+                >
+                  {t("snippets.manage", "Manage")}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+
+        {activeTab === "appearance" && (
           <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-            <span className="text-sm text-foreground">{t("snippets.title", "Snippets")}</span>
-            <button
-              className="text-xs px-2.5 py-1 rounded bg-secondary text-secondary-foreground hover:bg-accent transition-colors"
-              onClick={onOpenSnippets}
-            >
-              {t("snippets.manage", "Manage")}
-            </button>
+            <span className="text-sm text-foreground">{t("settings.theme")}</span>
+            <div className="flex gap-1">
+              {themeOptions.map((opt) => (
+                <button
+                  key={opt.value}
+                  className={`text-xs px-2.5 py-1 rounded transition-colors ${
+                    theme === opt.value
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-secondary-foreground hover:bg-accent"
+                  }`}
+                  onClick={() => setTheme(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
-        {/* Version */}
-        <div className="flex items-center justify-between px-4 py-3">
-          <span className="text-sm text-muted-foreground">{t("settings.version")}</span>
-          <span className="text-xs text-muted-foreground">0.1.0</span>
-        </div>
+        {activeTab === "advanced" && (
+          /* Version */
+          <div className="flex items-center justify-between px-4 py-3">
+            <span className="text-sm text-muted-foreground">{t("settings.version")}</span>
+            <span className="text-xs text-muted-foreground">0.1.0</span>
+          </div>
+        )}
       </div>
     </div>
   );

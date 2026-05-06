@@ -4,14 +4,13 @@ mod db;
 
 use db::Database;
 use sha2::Digest;
-use std::sync::mpsc;
-use std::sync::Mutex;
+use std::sync::{atomic::AtomicBool, Arc, mpsc, Mutex};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
     Manager, RunEvent,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -24,9 +23,13 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if shortcut == &Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyV)
-                        && event.state == ShortcutState::Pressed
-                    {
+                    let current = app.state::<commands::CurrentShortcut>();
+                    let matches = if let Ok(cur) = current.0.lock() {
+                        shortcut == &*cur
+                    } else {
+                        false
+                    };
+                    if matches && event.state == ShortcutState::Pressed {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = commands::toggle_window(w);
                         }
@@ -43,9 +46,44 @@ pub fn run() {
             let db = Database::new(&app_data_dir).expect("Failed to initialize database");
             app.manage(db);
 
+            // Load settings
+            let settings: serde_json::Value = {
+                let settings_path = app_data_dir.join("settings.json");
+                if settings_path.exists() {
+                    let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+                    serde_json::from_str(&content).unwrap_or_default()
+                } else {
+                    serde_json::json!({})
+                }
+            };
+
+            // History limit state (0 = unlimited)
+            let history_limit: i64 = settings["historyLimit"].as_i64().unwrap_or(0);
+            let history_limit_arc = Arc::new(Mutex::new(history_limit));
+            let history_limit_bg = history_limit_arc.clone();
+            app.manage(commands::HistoryLimitState(history_limit_arc));
+
+            // Clip type filters (default: all types enabled)
+            let default_filters = vec![
+                "text".to_string(), "code".to_string(), "link".to_string(),
+                "file".to_string(), "image".to_string(),
+            ];
+            let clip_filters: Vec<String> = settings["clipFilters"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_else(|| default_filters.clone());
+            let clip_filters_arc = Arc::new(Mutex::new(clip_filters));
+            let clip_filters_bg = clip_filters_arc.clone();
+            app.manage(commands::ClipFiltersState(clip_filters_arc));
+
+            // Monitoring state
+            let monitoring = Arc::new(AtomicBool::new(true));
+            let monitoring_bg = monitoring.clone();
+            app.manage(commands::MonitoringState(monitoring));
+
             // Start clipboard monitor
             let (tx, rx) = mpsc::channel();
-            clipboard::ClipboardMonitor::start(tx);
+            clipboard::ClipboardMonitor::start(tx, monitoring_bg);
 
             // Process clips from monitor in background
             let db_bg = Database::new(&app_data_dir).expect("Failed to init background db");
@@ -53,32 +91,53 @@ pub fn run() {
                 while let Ok(event) = rx.recv() {
                     match event {
                         clipboard::ClipboardEvent::Text(clip) => {
-                            if let Err(e) = db_bg.insert_clip(&clip) {
-                                eprintln!("Failed to save clip: {}", e);
+                            // Check filter
+                            let allowed = if let Ok(f) = clip_filters_bg.lock() {
+                                f.contains(&clip.clip_type)
+                            } else {
+                                true
+                            };
+                            if allowed {
+                                if let Err(e) = db_bg.insert_clip(&clip) {
+                                    eprintln!("Failed to save clip: {}", e);
+                                }
                             }
                         }
                         clipboard::ClipboardEvent::Image { id, data, source_app, created_at } => {
-                            // Save image file and create a clip record with the path
-                            match db_bg.save_image(&id, &data) {
-                                Ok(relative_path) => {
-                                    let hash = format!("{:x}", sha2::Sha256::digest(&data));
-                                    let clip = db::Clip {
-                                        id,
-                                        content: relative_path,
-                                        content_hash: hash,
-                                        clip_type: "image".to_string(),
-                                        language: None,
-                                        source_app,
-                                        is_pinned: false,
-                                        created_at: created_at.clone(),
-                                        updated_at: created_at,
-                                    };
-                                    if let Err(e) = db_bg.insert_clip(&clip) {
-                                        eprintln!("Failed to save image clip: {}", e);
+                            // Check image filter
+                            let allowed = if let Ok(f) = clip_filters_bg.lock() {
+                                f.contains(&"image".to_string())
+                            } else {
+                                true
+                            };
+                            if allowed {
+                                match db_bg.save_image(&id, &data) {
+                                    Ok(relative_path) => {
+                                        let hash = format!("{:x}", sha2::Sha256::digest(&data));
+                                        let clip = db::Clip {
+                                            id,
+                                            content: relative_path,
+                                            content_hash: hash,
+                                            clip_type: "image".to_string(),
+                                            language: None,
+                                            source_app,
+                                            is_pinned: false,
+                                            created_at: created_at.clone(),
+                                            updated_at: created_at,
+                                        };
+                                        if let Err(e) = db_bg.insert_clip(&clip) {
+                                            eprintln!("Failed to save image clip: {}", e);
+                                        }
                                     }
+                                    Err(e) => eprintln!("Failed to save image file: {}", e),
                                 }
-                                Err(e) => eprintln!("Failed to save image file: {}", e),
                             }
+                        }
+                    }
+                    // Prune if limit is set (> 0)
+                    if let Ok(limit) = history_limit_bg.lock() {
+                        if *limit > 0 {
+                            let _ = db_bg.prune_clips(*limit);
                         }
                     }
                 }
@@ -86,16 +145,10 @@ pub fn run() {
 
             // Register global shortcut (load from settings or default)
             let default_shortcut = "Command+Shift+V";
-            let shortcut_str = {
-                let settings_path = app_data_dir.join("settings.json");
-                if settings_path.exists() {
-                    let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
-                    let settings: serde_json::Value = serde_json::from_str(&content).unwrap_or_default();
-                    settings["shortcut"].as_str().unwrap_or(default_shortcut).to_string()
-                } else {
-                    default_shortcut.to_string()
-                }
-            };
+            let shortcut_str = settings["shortcut"]
+                .as_str()
+                .unwrap_or(default_shortcut)
+                .to_string();
 
             let (modifiers, code) = commands::parse_shortcut(&shortcut_str)
                 .expect("Failed to parse shortcut");
@@ -157,6 +210,15 @@ pub fn run() {
             commands::delete_snippet,
             commands::render_snippet,
             commands::clip_to_snippet,
+            commands::unregister_shortcut,
+            commands::register_shortcut,
+            commands::get_history_limit,
+            commands::set_history_limit,
+            commands::is_monitoring,
+            commands::toggle_monitoring,
+            commands::get_clip_filters,
+            commands::set_clip_filters,
+            commands::get_storage_size,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

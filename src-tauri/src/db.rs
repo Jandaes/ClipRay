@@ -40,6 +40,7 @@ impl Database {
             data_dir: app_data_dir.clone(),
         };
         db.init_tables()?;
+        db.seed_default_snippets()?;
         Ok(db)
     }
 
@@ -73,6 +74,29 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_snippets_name ON snippets(name);",
         )
         .map_err(|e| format!("Failed to create tables: {}", e))?;
+        Ok(())
+    }
+
+    fn seed_default_snippets(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM snippets", [], |r| r.get(0),
+        ).map_err(|e| e.to_string())?;
+        if count > 0 {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let defaults = vec![
+            ("Hello World (Python)", "print(\"Hello, {{name}}!\")", Some("python"), Some("python, hello")),
+            ("Arrow Function (JS)", "const greet = (name: string) => {\n  return `Hello, ${name}!`;\n};", Some("typescript"), Some("javascript, typescript, arrow")),
+            ("Debug Print (Rust)", "println!(\"[{{module}}] {{variable}} = {:?}\", {{variable}});", Some("rust"), Some("rust, debug")),
+        ];
+        for (name, content, lang, tags) in defaults {
+            conn.execute(
+                "INSERT INTO snippets (id, name, content, language, tags, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![uuid::Uuid::new_v4().to_string(), name, content, lang, tags, now, now],
+            ).map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -189,6 +213,28 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM clips WHERE is_pinned = 0", params![])
             .map_err(|e| format!("Failed to clear clips: {}", e))?;
+        Ok(())
+    }
+
+    /// Delete oldest unpinned clips so total count <= keep
+    pub fn prune_clips(&self, keep: i64) -> Result<(), String> {
+        if keep <= 0 {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM clips", [], |r| r.get(0),
+        ).map_err(|e| e.to_string())?;
+        if count <= keep {
+            return Ok(());
+        }
+        let excess = count - keep;
+        conn.execute(
+            "DELETE FROM clips WHERE is_pinned = 0 AND id IN (
+                SELECT id FROM clips WHERE is_pinned = 0 ORDER BY created_at ASC LIMIT ?1
+            )",
+            params![excess],
+        ).map_err(|e| format!("Failed to prune clips: {}", e))?;
         Ok(())
     }
 

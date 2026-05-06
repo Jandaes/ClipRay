@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 协作规范
 
 - 所有描述使用中文
-- 修改完成后**不要自动 git push**，除非用户明确要求推送
+- 修改完成后**不要自动 git push**，除非用户明确要求推送，但是每次修改完后可以git commit（你自行决定是否需要）
 - 用户使用中文交流，回复也使用中文
 
 ## 构建与运行命令
