@@ -1,3 +1,11 @@
+export interface LANPeer {
+  id: string;
+  name: string;
+  ip: string;
+  port: number;
+  connected: boolean;
+}
+
 export interface SyncConfig {
   enabled: boolean;
   webdav: WebDAVConfig;

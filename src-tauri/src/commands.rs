@@ -1,6 +1,6 @@
 use crate::ai;
 use crate::db::{Clip, Database, Snippet};
-use crate::sync::{self, WebDAVConfig};
+use crate::sync::{self, LANPeer, WebDAVConfig};
 use crate::SyncState;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri::tray::TrayIcon;
@@ -545,6 +545,78 @@ pub fn sync_set_encryption_password(
     settings["sync"]["encryption_password"] = serde_json::json!(password);
     std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn sync_browse_devices(app: AppHandle) -> Result<Vec<LANPeer>, String> {
+    // Get device ID from settings
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let device_id = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
+            json.get("sync")
+                .and_then(|s| s.get("device_id"))
+                .and_then(|x| x.as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        }
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
+
+    let mut svc = sync::LANService::new(device_id, String::new())?;
+    let peers = svc.browse()?;
+    Ok(peers.into_iter().map(|(_, p)| p).collect())
+}
+
+#[tauri::command]
+pub fn sync_manual_connect(
+    app: AppHandle,
+    ip: String,
+    port: u16,
+) -> Result<String, String> {
+    // Get device ID and encryption password from settings
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let (device_id, enc_password) = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        let json = serde_json::from_str::<serde_json::Value>(&content).unwrap_or_default();
+        let id = json.get("sync")
+            .and_then(|s| s.get("device_id"))
+            .and_then(|x| x.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let pwd = json.get("sync")
+            .and_then(|s| s.get("encryption_password"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        (id, pwd.to_string())
+    } else {
+        (uuid::Uuid::new_v4().to_string(), String::new())
+    };
+
+    let mut svc = sync::LANService::new(device_id, "".to_string())?;
+    let peer = LANPeer {
+        id: String::new(),
+        name: ip.clone(),
+        ip: ip.clone(),
+        port,
+        connected: false,
+    };
+
+    let password = if enc_password.is_empty() {
+        return Err("Encryption password not configured".to_string());
+    } else {
+        enc_password
+    };
+    let salt = b"ClipRay-Sync-v1";
+    let key: [u8; 32] = sync::derive_key(&password, salt);
+
+    // Get app data dir for the sync
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+
+    svc.connect_and_sync(&peer, &key, &data_dir)
 }
 
 

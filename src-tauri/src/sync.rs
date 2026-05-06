@@ -267,7 +267,7 @@ pub struct DeviceInfo {
 }
 
 /// LAN peer state
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LANPeer {
     pub id: String,
     pub name: String,
@@ -472,11 +472,12 @@ impl LANService {
         self.listener.as_mut()?.accept().ok().map(|(s, _)| Ok(s))
     }
 
-    /// Connect to a peer and perform handshake + sync
+    /// Connect to a peer and perform handshake + full sync
     pub fn sync_with_peer(
         &self,
         peer: &LANPeer,
         encryption_key: &[u8; 32],
+        data_dir: &std::path::Path,
     ) -> Result<(), String> {
         if peer.ip.is_empty() || peer.port == 0 {
             return Err("Invalid peer address".to_string());
@@ -503,13 +504,100 @@ impl LANService {
             .map_err(|e| e.to_string())?;
         send_message(&mut stream, MSG_HANDSHAKE, handshake_json.as_bytes())?;
 
-        // Receive response
-        let (msg_type, payload) = recv_message(&mut stream)?;
-        if msg_type == MSG_HANDSHAKE {
-            // Handshake acknowledged
-            let _remote_info: DeviceInfo = serde_json::from_slice(&payload)
-                .map_err(|e| format!("Invalid handshake response: {}", e))?;
-            println!("LAN: connected to peer {} ({})", peer.name, peer.id);
+        // Receive handshake response
+        let (msg_type, _) = recv_message(&mut stream)?;
+        if msg_type != MSG_HANDSHAKE {
+            return Err(format!("Expected HANDSHAKE, got {}", msg_type));
+        }
+        println!("LAN: connected to peer {} ({})", peer.name, peer.id);
+
+        // Full sync: send SYNC_REQUEST with our clips, receive SYNC_RESPONSE
+        self.perform_sync_exchange(&mut stream, encryption_key, data_dir, false)
+    }
+
+    /// Connect and sync (used by manual connect command)
+    pub fn connect_and_sync(
+        &mut self,
+        peer: &LANPeer,
+        encryption_key: &[u8; 32],
+        data_dir: &std::path::Path,
+    ) -> Result<String, String> {
+        if peer.ip.is_empty() || peer.port == 0 {
+            return Err("Invalid peer address".to_string());
+        }
+
+        let addr = format!("{}:{}", peer.ip, peer.port);
+        let mut stream = TcpStream::connect_timeout(
+            &addr.parse::<SocketAddr>().map_err(|e| format!("Invalid address: {}", e))?,
+            Duration::from_secs(5),
+        ).map_err(|e| format!("Connection failed: {}", e))?;
+
+        stream.set_read_timeout(Some(Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+        stream.set_write_timeout(Some(Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+
+        // Handshake
+        let device_info = DeviceInfo {
+            id: self.device_id.clone(),
+            name: self.device_name.clone(),
+            version: PROTOCOL_VERSION.to_string(),
+        };
+        let handshake_json = serde_json::to_string(&device_info)
+            .map_err(|e| e.to_string())?;
+        send_message(&mut stream, MSG_HANDSHAKE, handshake_json.as_bytes())?;
+        let (msg_type, _) = recv_message(&mut stream)?;
+        if msg_type != MSG_HANDSHAKE {
+            return Err(format!("Handshake failed: expected HANDSHAKE, got {}", msg_type));
+        }
+
+        // Perform sync
+        self.perform_sync_exchange(&mut stream, encryption_key, data_dir, false)?;
+
+        Ok(format!("Connected to {}:{}", peer.ip, peer.port))
+    }
+
+    /// Perform the sync exchange: send local clips, receive remote clips
+    fn perform_sync_exchange(
+        &self,
+        stream: &mut TcpStream,
+        encryption_key: &[u8; 32],
+        data_dir: &std::path::Path,
+        _is_server: bool,
+    ) -> Result<(), String> {
+        use crate::db::Database;
+
+        let db = Database::new(&data_dir.to_path_buf())
+            .map_err(|e| format!("DB error: {}", e))?;
+
+        // Export our clips to JSON
+        let clips_json = db.export_clips_json()?;
+        let encrypted = encrypt(clips_json.as_bytes(), encryption_key);
+
+        // Send SYNC_REQUEST with encrypted clips
+        send_message(stream, MSG_SYNC_REQUEST, &encrypted)?;
+
+        // Receive SYNC_RESPONSE
+        let (msg_type, payload) = recv_message(stream)?;
+        if msg_type == MSG_SYNC_RESPONSE {
+            // Decrypt and import remote clips
+            let remote_json = decrypt(&payload, encryption_key)?;
+            let imported = db.import_clips(std::str::from_utf8(&remote_json)
+                .map_err(|_| "Invalid UTF-8 in remote data")?)?;
+            println!("LAN: imported {} clips from peer", imported);
+        } else if msg_type == MSG_SYNC_REQUEST {
+            // Peer is also sending clips — we're the one who responds first
+            // This happens when we're the one who initiated
+            // Just import their clips and send ours back
+            let remote_json = decrypt(&payload, encryption_key)?;
+            let imported = db.import_clips(std::str::from_utf8(&remote_json)
+                .map_err(|_| "Invalid UTF-8")?)?;
+
+            // Send our clips back
+            let clips_json = db.export_clips_json()?;
+            let encrypted = encrypt(clips_json.as_bytes(), encryption_key);
+            send_message(stream, MSG_SYNC_RESPONSE, &encrypted)?;
+            println!("LAN: imported {} clips, sent {} clips back", imported, imported);
         }
 
         Ok(())

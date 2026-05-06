@@ -35,6 +35,11 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
   const [syncDeviceName, setSyncDeviceName] = useState("");
   const [syncEncryptionPwd, setSyncEncryptionPwd] = useState("");
   const [syncTestStatus, setSyncTestStatus] = useState<"" | "testing" | "ok" | "error">("");
+  const [syncLanPeers, setSyncLanPeers] = useState<{ id: string; name: string; ip: string; port: number; connected: boolean }[]>([]);
+  const [syncLanScanning, setSyncLanScanning] = useState(false);
+  const [syncManualIp, setSyncManualIp] = useState("");
+  const [syncManualPort, setSyncManualPort] = useState("52413");
+  const [syncManualStatus, setSyncManualStatus] = useState<"" | "connecting" | "ok" | "error">("");
   const recordRef = useRef<HTMLButtonElement>(null);
   const savedShortcutRef = useRef("Command+Shift+V");
 
@@ -149,6 +154,36 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
     } catch (e) {
       console.error("Sync connection test failed:", e);
       setSyncTestStatus("error");
+    }
+  };
+
+  const scanLanDevices = async () => {
+    setSyncLanScanning(true);
+    try {
+      const peers = await invoke<{ id: string; name: string; ip: string; port: number; connected: boolean }[]>("sync_browse_devices");
+      setSyncLanPeers(peers);
+    } catch (e) {
+      console.error("LAN scan failed:", e);
+      setSyncLanPeers([]);
+    } finally {
+      setSyncLanScanning(false);
+    }
+  };
+
+  const manualLanConnect = async () => {
+    if (!syncManualIp.trim()) return;
+    setSyncManualStatus("connecting");
+    try {
+      await invoke("sync_manual_connect", {
+        ip: syncManualIp,
+        port: parseInt(syncManualPort) || 52413,
+      });
+      setSyncManualStatus("ok");
+      setTimeout(() => setSyncManualStatus(""), 3000);
+    } catch (e) {
+      console.error("Manual connect failed:", e);
+      setSyncManualStatus("error");
+      setTimeout(() => setSyncManualStatus(""), 3000);
     }
   };
 
@@ -656,10 +691,8 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
 
             {/* LAN Section */}
             <div className="px-4 py-3 border-b border-border">
-              <span className="text-sm text-foreground block mb-2">{t("settings.syncLAN")}</span>
-
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs text-foreground">{t("settings.syncLANEnabled")}</span>
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-sm text-foreground">{t("settings.syncLAN")}</span>
                 <button
                   onClick={() => {
                     setSyncLanEnabled(!syncLanEnabled);
@@ -688,6 +721,76 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
                   onBlur={saveSyncConfig}
                 />
               </div>
+
+              {/* Discovered Devices */}
+              {syncLanEnabled && (
+                <>
+                  <div className="flex items-center justify-between mb-2 mt-3">
+                    <span className="text-xs text-foreground">{t("settings.syncDiscoveredDevices")} ({syncLanPeers.length})</span>
+                    <button
+                      onClick={scanLanDevices}
+                      disabled={syncLanScanning}
+                      className="text-[10px] px-2 py-1 bg-secondary text-secondary-foreground rounded hover:bg-accent transition-colors disabled:opacity-50"
+                    >
+                      {syncLanScanning ? t("settings.syncScanning") : t("settings.syncScan")}
+                    </button>
+                  </div>
+
+                  {syncLanPeers.length === 0 && !syncLanScanning && (
+                    <p className="text-[10px] text-muted-foreground mb-2">{t("settings.syncNoDevices")}</p>
+                  )}
+
+                  {syncLanPeers.map((peer) => (
+                    <div key={peer.id} className="flex items-center justify-between py-1.5 border-b border-border/50 last:border-0">
+                      <div>
+                        <span className="text-xs text-foreground block">{peer.name}</span>
+                        <span className="text-[10px] text-muted-foreground">{peer.ip}:{peer.port}</span>
+                      </div>
+                      <span className="text-[10px] text-green-500">{t("settings.syncOnline")}</span>
+                    </div>
+                  ))}
+
+                  {/* Manual Connect */}
+                  <div className="mt-3 pt-3 border-t border-border">
+                    <span className="text-[10px] text-muted-foreground block mb-1.5">{t("settings.syncManualConnect")}</span>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        className="flex-1 bg-secondary text-xs text-foreground px-2 py-1.5 rounded outline-none placeholder:text-muted-foreground"
+                        placeholder={t("settings.syncManualIp")}
+                        value={syncManualIp}
+                        onChange={(e) => setSyncManualIp(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        className="w-16 bg-secondary text-xs text-foreground px-2 py-1.5 rounded outline-none text-center"
+                        placeholder="52413"
+                        value={syncManualPort}
+                        onChange={(e) => setSyncManualPort(e.target.value)}
+                      />
+                      <button
+                        onClick={manualLanConnect}
+                        disabled={syncManualStatus === "connecting" || !syncManualIp.trim()}
+                        className={`text-[10px] px-2 py-1.5 rounded transition-colors disabled:opacity-50 ${
+                          syncManualStatus === "ok"
+                            ? "bg-green-600 text-white"
+                            : syncManualStatus === "error"
+                            ? "bg-red-600 text-white"
+                            : syncManualStatus === "connecting"
+                            ? "bg-primary/50 text-primary-foreground animate-pulse"
+                            : "bg-primary text-primary-foreground hover:bg-primary/80"
+                        }`}
+                      >
+                        {syncManualStatus === "ok"
+                          ? t("settings.syncConnected")
+                          : syncManualStatus === "error"
+                          ? t("settings.syncConnectFailed")
+                          : t("settings.syncConnect")}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Encryption Password */}

@@ -315,7 +315,7 @@ pub fn run() {
                                                         if !password.is_empty() {
                                                             let salt = b"ClipRay-Sync-v1";
                                                             let key: [u8; 32] = sync::derive_key(password, salt);
-                                                            if let Err(e) = svc.sync_with_peer(&peer, &key) {
+                                                            if let Err(e) = svc.sync_with_peer(&peer, &key, &app_data_dir_sync) {
                                                                 eprintln!("LAN: sync with {} failed: {}", peer.name, e);
                                                             }
                                                         }
@@ -525,6 +525,8 @@ pub fn run() {
             commands::sync_start,
             commands::sync_stop,
             commands::sync_is_running,
+            commands::sync_browse_devices,
+            commands::sync_manual_connect,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
