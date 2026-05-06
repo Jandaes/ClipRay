@@ -302,21 +302,15 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
             {/* Language */}
             <div className="flex items-center justify-between px-4 py-3 border-b border-border">
               <span className="text-sm text-foreground">{t("settings.language")}</span>
-              <div className="flex gap-1">
+              <select
+                className="bg-secondary text-sm text-foreground px-2 py-1.5 rounded outline-none cursor-pointer"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value as Language)}
+              >
                 {langOptions.map((opt) => (
-                  <button
-                    key={opt.value}
-                    className={`text-xs px-2.5 py-1 rounded transition-colors ${
-                      language === opt.value
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-secondary text-secondary-foreground hover:bg-accent"
-                    }`}
-                    onClick={() => setLanguage(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
-              </div>
+              </select>
             </div>
 
             {/* Shortcut */}
