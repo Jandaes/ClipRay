@@ -268,7 +268,7 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
   return (
     <div className="flex flex-col h-screen bg-background select-none">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-border" data-tauri-drag-region>
         <h2 className="text-sm font-semibold text-foreground">{t("settings.title")}</h2>
         <button
           className="text-muted-foreground hover:text-foreground transition-colors text-sm px-2 py-0.5 rounded hover:bg-accent"

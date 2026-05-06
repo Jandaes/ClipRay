@@ -107,7 +107,7 @@ function Snippets({ onClose }: { onClose: () => void }) {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-border" data-tauri-drag-region>
         <h2 className="text-sm font-semibold text-foreground">{t("snippets.title", "Snippets")}</h2>
         <button
           className="text-muted-foreground hover:text-foreground transition-colors text-sm px-2 py-0.5 rounded hover:bg-accent"

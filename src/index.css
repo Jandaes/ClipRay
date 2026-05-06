@@ -128,3 +128,16 @@
     @apply font-sans;
     }
 }
+
+/* Native drag region for frameless window */
+*[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+*[data-tauri-drag-region] button,
+*[data-tauri-drag-region] input,
+*[data-tauri-drag-region] select,
+*[data-tauri-drag-region] textarea {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}

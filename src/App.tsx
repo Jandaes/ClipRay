@@ -422,7 +422,7 @@ function App() {
       ) : (
         <>
           {/* Drag region + Search Bar */}
-          <div className="flex items-center border-b border-border px-3 py-2" onMouseDown={() => getCurrentWindow().startDragging()}>
+          <div className="flex items-center border-b border-border px-3 py-2" data-tauri-drag-region>
             <svg className="w-4 h-4 text-muted-foreground mr-2 flex-shrink-0"
               fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
