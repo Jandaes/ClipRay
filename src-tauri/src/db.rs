@@ -322,6 +322,64 @@ impl Database {
             .map_err(|e| format!("Failed to delete snippet: {}", e))?;
         Ok(())
     }
+
+    // ── Sync helpers ──
+
+    /// Export all clips as a JSON string for sync
+    pub fn export_clips_json(&self) -> Result<String, String> {
+        let clips = self.get_clips(0, 10000)?;
+        serde_json::to_string(&clips).map_err(|e| e.to_string())
+    }
+
+    /// Import clips from a JSON string (merge: newer wins on conflict)
+    pub fn import_clips(&self, json: &str) -> Result<usize, String> {
+        let remote_clips: Vec<Clip> =
+            serde_json::from_str(json).map_err(|e| format!("Invalid sync data: {}", e))?;
+
+        let local_clips = self.get_clips(0, 10000)?;
+        let local_map: std::collections::HashMap<String, &Clip> = local_clips
+            .iter()
+            .map(|c| (c.id.clone(), c))
+            .collect();
+
+        let mut imported = 0;
+        for remote in remote_clips {
+            if let Some(local) = local_map.get(&remote.id) {
+                // Conflict resolution: newer wins
+                if remote.updated_at > local.updated_at {
+                    self.upsert_clip(&remote)?;
+                    imported += 1;
+                }
+            } else {
+                // New clip
+                self.insert_clip(&remote)?;
+                imported += 1;
+            }
+        }
+        Ok(imported)
+    }
+
+    /// Upsert a single clip (used by sync)
+    pub fn upsert_clip(&self, clip: &Clip) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO clips (id, content, content_hash, type, language, source_app, is_pinned, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                clip.id,
+                clip.content,
+                clip.content_hash,
+                clip.clip_type,
+                clip.language,
+                clip.source_app,
+                clip.is_pinned as i32,
+                clip.created_at,
+                clip.updated_at,
+            ],
+        )
+        .map_err(|e| format!("Failed to upsert clip: {}", e))?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

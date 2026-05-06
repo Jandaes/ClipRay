@@ -1,6 +1,7 @@
 use crate::ai;
 use crate::db::{Clip, Database, Snippet};
 use crate::sync::{self, WebDAVConfig};
+use crate::SyncState;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri::tray::TrayIcon;
 use std::fs;
@@ -640,4 +641,52 @@ pub fn clip_to_snippet(db: tauri::State<'_, Database>, clip_id: String, name: St
     let clip = clips.iter().find(|c| c.id == clip_id)
         .ok_or("Clip not found")?;
     save_snippet(db, name, clip.content.clone(), clip.language.clone(), None)
+}
+
+// ── Sync Control ──
+
+#[tauri::command]
+pub fn sync_start(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<SyncState>();
+    state.running.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Update config
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+    settings["sync"]["enabled"] = serde_json::json!(true);
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    // Update in-memory config
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.enabled = true;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_stop(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<SyncState>();
+    state.running.store(false, std::sync::atomic::Ordering::Relaxed);
+    let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+    settings["sync"]["enabled"] = serde_json::json!(false);
+    std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.enabled = false;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_is_running(app: AppHandle) -> Result<bool, String> {
+    let state = app.state::<SyncState>();
+    Ok(state.running.load(std::sync::atomic::Ordering::Relaxed))
 }

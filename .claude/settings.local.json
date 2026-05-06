@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__mcp-router__tavily_search",
+      "mcp__mcp-router__fetch",
+      "Bash(npm config:*)",
+      "Bash(npx shadcn@latest init -y --defaults)",
+      "Bash(npm list:*)",
+      "Bash(npm install:*)",
+      "Bash(npm run:*)",
+      "Bash(~/.cargo/bin/cargo check:*)",
+      "Bash(~/.cargo/bin/cargo add:*)"
+    ]
+  }
+}

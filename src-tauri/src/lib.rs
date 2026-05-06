@@ -6,13 +6,89 @@ mod sync;
 
 use db::Database;
 use sha2::Digest;
-use std::sync::{atomic::AtomicBool, Arc, mpsc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, mpsc, Mutex};
+use std::time::Duration;
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
     Manager, RunEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use crate::sync::WebDAVConfig;
+use crate::sync::SyncConfig;
+
+/// Event sent to the sync thread
+#[derive(Debug, Clone)]
+pub enum SyncEvent {
+    ClipAdded(String),      // clip_id of newly added clip
+    ClipDeleted(String),   // clip_id of deleted clip
+    Trigger,               // manual trigger
+}
+
+/// Sync state: running flag + config
+pub struct SyncState {
+    pub running: Arc<AtomicBool>,
+    pub config: Arc<Mutex<SyncConfig>>,
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        Self {
+            running: Arc::new(AtomicBool::new(false)),
+            config: Arc::new(Mutex::new(SyncConfig::default())),
+        }
+    }
+}
+
+/// Perform a full sync cycle: upload local clips, then download remote changes
+fn perform_sync(cfg: &SyncConfig, data_dir: &std::path::PathBuf) -> Result<(), String> {
+    if cfg.webdav.url.is_empty() {
+        return Err("WebDAV URL not configured".to_string());
+    }
+
+    let db = Database::new(data_dir).map_err(|e| format!("DB error: {}", e))?;
+
+    // Derive encryption key from password
+    let password = if cfg.encryption_password.is_empty() {
+        &cfg.webdav.password
+    } else {
+        &cfg.encryption_password
+    };
+    if password.is_empty() {
+        return Err("Encryption password is required".to_string());
+    }
+    let salt = b"ClipRay-Sync-v1"; // Fixed salt for simplicity
+    let key: [u8; 32] = sync::derive_key(password, salt);
+
+    // Export local clips to JSON
+    let clips_json = db.export_clips_json()?;
+    let encrypted = sync::encrypt(clips_json.as_bytes(), &key);
+
+    // Upload to WebDAV
+    cfg.webdav
+        .upload(".clipray-sync/clips.bin", &encrypted)?;
+
+    // Download remote clips
+    match cfg.webdav.download(".clipray-sync/clips.bin") {
+        Ok(remote_encrypted) => {
+            let remote_json = sync::decrypt(&remote_encrypted, &key)?;
+            let imported = db.import_clips(std::str::from_utf8(&remote_json)
+                .map_err(|_| "Invalid UTF-8 in remote data")?)?;
+            if imported > 0 {
+                println!("Sync: imported {} clips from remote", imported);
+            }
+        }
+        Err(e) if e == "Not found" => {
+            // No remote data yet, first sync — push local
+            println!("Sync: first sync, uploaded {} bytes", encrypted.len());
+        }
+        Err(e) => {
+            return Err(format!("Download failed: {}", e));
+        }
+    }
+
+    Ok(())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -102,12 +178,80 @@ pub fn run() {
             let ai_cfg_arc = Arc::new(Mutex::new(ai_cfg));
             app.manage(commands::AIConfigState(ai_cfg_arc));
 
+            // Load sync config
+            let sync_cfg: SyncConfig = {
+                if let Some(v) = settings.get("sync") {
+                    SyncConfig {
+                        enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false),
+                        webdav: v.get("webdav").map(|w| WebDAVConfig {
+                            url: w.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            username: w.get("username").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            password: w.get("password").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            sync_dir: w.get("sync_dir").and_then(|x| x.as_str()).unwrap_or("/.clipray-sync/").to_string(),
+                        }).unwrap_or_default(),
+                        lan_enabled: v.get("lan_enabled").and_then(|x| x.as_bool()).unwrap_or(false),
+                        device_name: v.get("device_name").and_then(|x| x.as_str()).unwrap_or("ClipRay Device").to_string(),
+                        encryption_password: v.get("encryption_password").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    }
+                } else {
+                    SyncConfig::default()
+                }
+            };
+            let sync_cfg_arc = Arc::new(Mutex::new(sync_cfg));
+            let sync_running = Arc::new(AtomicBool::new(false));
+
+            // Create sync event channel
+            let (sync_tx, sync_rx) = mpsc::channel::<SyncEvent>();
+
+            // Sync thread (start if enabled)
+            let sync_cfg_for_thread = sync_cfg_arc.clone();
+            let sync_running_for_thread = sync_running.clone();
+            let app_data_dir_sync = app_data_dir.clone();
+            std::thread::spawn(move || {
+                loop {
+                    match sync_rx.recv_timeout(Duration::from_secs(30)) {
+                        Ok(SyncEvent::ClipAdded(_)) | Ok(SyncEvent::Trigger) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if !sync_running_for_thread.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            let cfg = match sync_cfg_for_thread.lock() {
+                                Ok(c) => c.clone(),
+                                Err(_) => continue,
+                            };
+                            if !cfg.enabled || cfg.webdav.url.is_empty() {
+                                continue;
+                            }
+                            // Perform sync
+                            if let Err(e) = perform_sync(&cfg, &app_data_dir_sync) {
+                                eprintln!("Sync error: {}", e);
+                            }
+                        }
+                        Ok(SyncEvent::ClipDeleted(_)) => {
+                            // For now, just trigger a sync on delete too
+                            if sync_running_for_thread.load(Ordering::Relaxed) {
+                                let cfg = match sync_cfg_for_thread.lock() {
+                                    Ok(c) => c.clone(),
+                                    Err(_) => continue,
+                                };
+                                if cfg.enabled && !cfg.webdav.url.is_empty() {
+                                    if let Err(e) = perform_sync(&cfg, &app_data_dir_sync) {
+                                        eprintln!("Sync error: {}", e);
+                                    }
+                                }
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+
             // Start clipboard monitor
             let (tx, rx) = mpsc::channel();
             clipboard::ClipboardMonitor::start(tx, monitoring_bg);
 
             // Process clips from monitor in background
             let db_bg = Database::new(&app_data_dir).expect("Failed to init background db");
+            let sync_tx_bg = sync_tx.clone();
             std::thread::spawn(move || {
                 while let Ok(event) = rx.recv() {
                     match event {
@@ -119,7 +263,11 @@ pub fn run() {
                                 true
                             };
                             if allowed {
-                                if let Err(e) = db_bg.insert_clip(&clip) {
+                                let saved = db_bg.insert_clip(&clip);
+                                if let Ok(true) = saved {
+                                    let _ = sync_tx_bg.send(SyncEvent::ClipAdded(clip.id));
+                                }
+                                if let Err(e) = saved {
                                     eprintln!("Failed to save clip: {}", e);
                                 }
                             }
@@ -146,7 +294,11 @@ pub fn run() {
                                             created_at: created_at.clone(),
                                             updated_at: created_at,
                                         };
-                                        if let Err(e) = db_bg.insert_clip(&clip) {
+                                        let saved = db_bg.insert_clip(&clip);
+                                        if let Ok(true) = saved {
+                                            let _ = sync_tx_bg.send(SyncEvent::ClipAdded(clip.id));
+                                        }
+                                        if let Err(e) = saved {
                                             eprintln!("Failed to save image clip: {}", e);
                                         }
                                     }
@@ -162,6 +314,12 @@ pub fn run() {
                         }
                     }
                 }
+            });
+
+            // Manage sync state
+            app.manage(SyncState {
+                running: sync_running,
+                config: sync_cfg_arc,
             });
 
             // Register global shortcut (load from settings or default)
@@ -252,6 +410,9 @@ pub fn run() {
             commands::sync_set_lan,
             commands::sync_set_enabled,
             commands::sync_set_encryption_password,
+            commands::sync_start,
+            commands::sync_stop,
+            commands::sync_is_running,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
