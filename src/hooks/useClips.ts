@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Clip } from "../types";
 
-export function useClips(aiMode: boolean = false) {
+export function useClips() {
   const [clips, setClips] = useState<Clip[]>([]);
   const [query, setQuery] = useState("");
   const loadingRef = useRef(false);
@@ -32,27 +32,6 @@ export function useClips(aiMode: boolean = false) {
     }
   }, []);
 
-  const semanticSearch = useCallback(async (q: string, allClips: Clip[]) => {
-    try {
-      loadingRef.current = true;
-      const clipsJson = JSON.stringify(allClips);
-      const matchedIds = await invoke<string>("search_semantic", {
-        query: q,
-        clipsJson,
-      });
-      const ids: string[] = JSON.parse(matchedIds);
-      if (ids.length === 0) {
-        setClips([]);
-      } else {
-        setClips(allClips.filter((c) => ids.includes(c.id)));
-      }
-    } catch (e) {
-      console.error("Failed to semantic search:", e);
-    } finally {
-      loadingRef.current = false;
-    }
-  }, []);
-
   // Poll for new clips every 500ms (only when no search query)
   useEffect(() => {
     loadClips();
@@ -66,15 +45,10 @@ export function useClips(aiMode: boolean = false) {
   useEffect(() => {
     if (!query.trim()) return;
     const debounce = setTimeout(async () => {
-      if (aiMode) {
-        // For AI mode, use all current clips as context
-        await semanticSearch(query, clips);
-      } else {
-        await searchClips(query);
-      }
+      await searchClips(query);
     }, 300);
     return () => clearTimeout(debounce);
-  }, [query, aiMode, clips, searchClips, semanticSearch]);
+  }, [query, clips, searchClips]);
 
   const deleteClip = useCallback(async (id: string) => {
     await invoke("delete_clip", { id });
