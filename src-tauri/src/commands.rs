@@ -1,4 +1,4 @@
-use crate::db::{Clip, Database};
+use crate::db::{Clip, Database, Snippet};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use std::fs;
 use std::sync::Mutex;
@@ -154,4 +154,61 @@ pub async fn toggle_window(window: WebviewWindow) -> Result<(), String> {
         window.set_focus().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+// ── Snippet Commands ──
+
+#[tauri::command]
+pub fn save_snippet(db: tauri::State<'_, Database>, name: String, content: String, language: Option<String>, tags: Option<String>) -> Result<Snippet, String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let snippet = Snippet {
+        id: uuid::Uuid::new_v4().to_string(),
+        name, content, language, tags,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    db.create_snippet(&snippet)?;
+    Ok(snippet)
+}
+
+#[tauri::command]
+pub fn get_snippets(db: tauri::State<'_, Database>) -> Result<Vec<Snippet>, String> {
+    db.get_snippets()
+}
+
+#[tauri::command]
+pub fn update_snippet(db: tauri::State<'_, Database>, id: String, name: String, content: String, language: Option<String>, tags: Option<String>) -> Result<Snippet, String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let snippet = Snippet {
+        id, name, content, language, tags,
+        created_at: String::new(), // not updated
+        updated_at: now,
+    };
+    db.update_snippet(&snippet)?;
+    Ok(snippet)
+}
+
+#[tauri::command]
+pub fn delete_snippet(db: tauri::State<'_, Database>, id: String) -> Result<(), String> {
+    db.delete_snippet(&id)
+}
+
+/// Replace {{variable}} placeholders in a snippet template with provided values
+#[tauri::command]
+pub fn render_snippet(template: String, variables: std::collections::HashMap<String, String>) -> Result<String, String> {
+    let mut result = template;
+    for (key, value) in variables {
+        let placeholder = format!("{{{{{}}}}}", key);
+        result = result.replace(&placeholder, &value);
+    }
+    Ok(result)
+}
+
+/// Save a clip as a snippet
+#[tauri::command]
+pub fn clip_to_snippet(db: tauri::State<'_, Database>, clip_id: String, name: String) -> Result<Snippet, String> {
+    let clips = db.get_clips(0, 1000)?;
+    let clip = clips.iter().find(|c| c.id == clip_id)
+        .ok_or("Clip not found")?;
+    save_snippet(db, name, clip.content.clone(), clip.language.clone(), None)
 }

@@ -151,6 +151,12 @@ pub fn run() {
             commands::update_shortcut,
             commands::get_current_shortcut,
             commands::toggle_window,
+            commands::save_snippet,
+            commands::get_snippets,
+            commands::update_snippet,
+            commands::delete_snippet,
+            commands::render_snippet,
+            commands::clip_to_snippet,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

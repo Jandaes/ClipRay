@@ -28,7 +28,7 @@ impl ClipboardMonitor {
                                 if hash != last_hash {
                                     last_hash = hash.clone();
                                     let now = chrono::Utc::now().to_rfc3339();
-                                    let clip_type = detect_clip_type(&text);
+                                    let (clip_type, language) = detect_clip_type(&text);
                                     let source_app = get_frontmost_app();
 
                                     if is_private_source(&source_app) {
@@ -40,7 +40,7 @@ impl ClipboardMonitor {
                                         content: text,
                                         content_hash: hash,
                                         clip_type,
-                                        language: None,
+                                        language,
                                         source_app,
                                         is_pinned: false,
                                         created_at: now.clone(),
@@ -109,23 +109,111 @@ fn get_frontmost_app() -> Option<String> {
     None
 }
 
-fn detect_clip_type(text: &str) -> String {
+/// Detect clip type and optionally the programming language
+fn detect_clip_type(text: &str) -> (String, Option<String>) {
     if text.starts_with("http://") || text.starts_with("https://") {
-        return "link".to_string();
+        return ("link".to_string(), None);
     }
     if text.starts_with('/') || text.starts_with("C:\\") || text.starts_with("~") {
-        return "file".to_string();
+        return ("file".to_string(), None);
     }
-    if text.contains("fn ") && text.contains('{') {
-        return "code".to_string();
+
+    // Detect specific languages
+    let lang = detect_language(text);
+    if lang.is_some() {
+        return ("code".to_string(), lang);
     }
-    if text.contains("import ") || text.contains("function ") || text.contains("class ") {
-        return "code".to_string();
+
+    ("text".to_string(), None)
+}
+
+fn detect_language(text: &str) -> Option<String> {
+    // Rust
+    if (text.contains("fn ") || text.contains("let mut ")) && text.contains("::") {
+        return Some("rust".to_string());
     }
-    if text.contains("</") && text.contains(">") {
-        return "code".to_string();
+    // Go
+    if text.contains("func ") && text.contains(":=") {
+        return Some("go".to_string());
     }
-    "text".to_string()
+    // Python
+    if (text.contains("def ") && text.contains(":"))
+        || text.contains("import ") && text.contains("from ")
+        || text.starts_with("#!") && text.contains("python")
+    {
+        return Some("python".to_string());
+    }
+    // JavaScript / TypeScript
+    if (text.contains("const ") || text.contains("let ") || text.contains("=>"))
+        && (text.contains("require(") || text.contains("import ") || text.contains("export "))
+    {
+        if text.contains(": ") && (text.contains("interface ") || text.contains("type ")) {
+            return Some("typescript".to_string());
+        }
+        return Some("javascript".to_string());
+    }
+    // Java / Kotlin
+    if (text.contains("public class ") || text.contains("private "))
+        && text.contains("void ")
+    {
+        return Some("java".to_string());
+    }
+    // C / C++
+    if text.contains("#include") && (text.contains("int main") || text.contains("std::")) {
+        if text.contains("std::") || text.contains("class ") {
+            return Some("cpp".to_string());
+        }
+        return Some("c".to_string());
+    }
+    // Shell / Bash
+    if text.starts_with("#!/bin/bash")
+        || text.starts_with("#!/bin/sh")
+        || (text.contains("echo ") && (text.starts_with("if ") || text.contains("$(")))
+    {
+        return Some("bash".to_string());
+    }
+    // SQL
+    if text.contains("SELECT ") && text.contains("FROM ")
+        || text.contains("INSERT INTO ")
+        || text.contains("CREATE TABLE ")
+    {
+        return Some("sql".to_string());
+    }
+    // HTML
+    if text.contains("<!DOCTYPE") || (text.contains("<html") && text.contains("</html>")) {
+        return Some("html".to_string());
+    }
+    // CSS
+    if text.contains("{") && text.contains("}")
+        && (text.contains("color:") || text.contains("display:") || text.contains("margin:"))
+    {
+        return Some("css".to_string());
+    }
+    // JSON
+    if text.trim_start().starts_with('{') && text.contains(": \"") && text.contains(",") {
+        return Some("json".to_string());
+    }
+    // YAML / TOML
+    if text.contains("= ") && text.contains("[") && text.contains("]")
+        && !text.contains("==")
+    {
+        return Some("toml".to_string());
+    }
+    if text.contains(": ") && !text.contains("::")
+        && text.lines().any(|l| l.trim().starts_with("- "))
+    {
+        return Some("yaml".to_string());
+    }
+    // Generic code patterns
+    if (text.contains("fn ") && text.contains('{'))
+        || (text.contains("function ") && text.contains('{'))
+        || (text.contains("class ") && text.contains('{'))
+        || (text.contains("</") && text.contains(">"))
+    {
+        return Some("plaintext".to_string());
+    }
+
+    None
 }
 
 /// Apps whose clipboard content should be ignored for privacy

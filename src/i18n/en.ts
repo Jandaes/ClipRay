@@ -12,6 +12,8 @@ const en = {
     pin: "Pin",
     unpin: "Unpin",
     delete: "Del",
+    snippet: "Snippet",
+    saveSnippet: "Save as Snippet",
   },
   footer: {
     navigate: "Navigate",
@@ -43,6 +45,21 @@ const en = {
     close: "Close",
     about: "About ClipRay",
     version: "Version",
+  },
+  snippets: {
+    title: "Snippets",
+    manage: "Manage",
+    search: "Search snippets...",
+    empty: "No snippets yet",
+    namePlaceholder: "Snippet name",
+    language: "Language",
+    tagsPlaceholder: "Tags (comma separated)",
+    contentPlaceholder: "Content (use {{variable}} for placeholders)",
+    save: "Save",
+    update: "Update",
+    cancel: "Cancel",
+    namePrompt: "Enter snippet name:",
+    variable: "Variable",
   },
 };
 

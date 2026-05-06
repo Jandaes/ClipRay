@@ -14,6 +14,8 @@ const zh: TranslationKeys = {
     pin: "置顶",
     unpin: "取消置顶",
     delete: "删除",
+    snippet: "模板",
+    saveSnippet: "保存为模板",
   },
   footer: {
     navigate: "导航",
@@ -45,6 +47,21 @@ const zh: TranslationKeys = {
     close: "关闭",
     about: "关于 ClipRay",
     version: "版本",
+  },
+  snippets: {
+    title: "代码模板",
+    manage: "管理",
+    search: "搜索模板...",
+    empty: "暂无模板",
+    namePlaceholder: "模板名称",
+    language: "语言",
+    tagsPlaceholder: "标签（逗号分隔）",
+    contentPlaceholder: "内容（使用 {{变量名}} 作为占位符）",
+    save: "保存",
+    update: "更新",
+    cancel: "取消",
+    namePrompt: "输入模板名称：",
+    variable: "变量",
   },
 };
 

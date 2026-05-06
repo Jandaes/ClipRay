@@ -5,7 +5,7 @@ import { useTheme, type Theme } from "../hooks/useTheme";
 import { useLanguage, type Language } from "../hooks/useLanguage";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 
-function Settings({ onClose }: { onClose: () => void }) {
+function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnippets?: () => void }) {
   const { t } = useTranslation();
   const { theme, setTheme } = useTheme();
   const { language, setLanguage } = useLanguage();
@@ -177,6 +177,19 @@ function Settings({ onClose }: { onClose: () => void }) {
             />
           </button>
         </div>
+
+        {/* Snippets */}
+        {onOpenSnippets && (
+          <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+            <span className="text-sm text-foreground">{t("snippets.title", "Snippets")}</span>
+            <button
+              className="text-xs px-2.5 py-1 rounded bg-secondary text-secondary-foreground hover:bg-accent transition-colors"
+              onClick={onOpenSnippets}
+            >
+              {t("snippets.manage", "Manage")}
+            </button>
+          </div>
+        )}
 
         {/* Version */}
         <div className="flex items-center justify-between px-4 py-3">

@@ -9,3 +9,13 @@ export interface Clip {
   created_at: string;
   updated_at: string;
 }
+
+export interface Snippet {
+  id: string;
+  name: string;
+  content: string;
+  language: string | null;
+  tags: string | null;
+  created_at: string;
+  updated_at: string;
+}

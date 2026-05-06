@@ -59,7 +59,18 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash);
             CREATE INDEX IF NOT EXISTS idx_clips_pinned ON clips(is_pinned);
-            CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at);",
+            CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at);
+
+            CREATE TABLE IF NOT EXISTS snippets (
+                id          TEXT PRIMARY KEY,
+                name        TEXT NOT NULL,
+                content     TEXT NOT NULL,
+                language    TEXT,
+                tags        TEXT,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_snippets_name ON snippets(name);",
         )
         .map_err(|e| format!("Failed to create tables: {}", e))?;
         Ok(())
@@ -215,4 +226,65 @@ impl Database {
     pub fn image_path(&self, relative: &str) -> PathBuf {
         self.data_dir.join(relative)
     }
+
+    // ── Snippet CRUD ──
+
+    pub fn create_snippet(&self, snippet: &Snippet) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO snippets (id, name, content, language, tags, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                snippet.id, snippet.name, snippet.content,
+                snippet.language, snippet.tags,
+                snippet.created_at, snippet.updated_at,
+            ],
+        ).map_err(|e| format!("Failed to create snippet: {}", e))?;
+        Ok(())
+    }
+
+    pub fn get_snippets(&self) -> Result<Vec<Snippet>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, name, content, language, tags, created_at, updated_at FROM snippets ORDER BY updated_at DESC")
+            .map_err(|e| e.to_string())?;
+        let snippets = stmt
+            .query_map([], |row| {
+                Ok(Snippet {
+                    id: row.get(0)?, name: row.get(1)?, content: row.get(2)?,
+                    language: row.get(3)?, tags: row.get(4)?,
+                    created_at: row.get(5)?, updated_at: row.get(6)?,
+                })
+            }).map_err(|e| e.to_string())?
+            .filter_map(|s| s.ok())
+            .collect();
+        Ok(snippets)
+    }
+
+    pub fn update_snippet(&self, snippet: &Snippet) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE snippets SET name=?1, content=?2, language=?3, tags=?4, updated_at=?5 WHERE id=?6",
+            params![snippet.name, snippet.content, snippet.language, snippet.tags, snippet.updated_at, snippet.id],
+        ).map_err(|e| format!("Failed to update snippet: {}", e))?;
+        Ok(())
+    }
+
+    pub fn delete_snippet(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM snippets WHERE id = ?1", params![id])
+            .map_err(|e| format!("Failed to delete snippet: {}", e))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snippet {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    pub language: Option<String>,
+    pub tags: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
 }
