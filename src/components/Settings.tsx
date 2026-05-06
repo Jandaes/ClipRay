@@ -15,7 +15,9 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
   const { language, setLanguage } = useLanguage();
   const [activeTab, setActiveTab] = useState<TabKey>("general");
   const [autoStart, setAutoStart] = useState(false);
-  const [shortcutDisplay, setShortcutDisplay] = useState("⌘⇧V");
+  const [shortcutDisplay, setShortcutDisplay] = useState(
+    navigator.platform.includes("Mac") ? "⌘⌥V" : "⌃⌥V"
+  );
   const [recording, setRecording] = useState(false);
   const [historyLimit, setHistoryLimit] = useState(0);
   const [paused, setPaused] = useState(false);

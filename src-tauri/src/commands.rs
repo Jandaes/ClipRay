@@ -178,7 +178,11 @@ pub fn get_current_shortcut(app: AppHandle) -> Result<String, String> {
             return Ok(shortcut.to_string());
         }
     }
-    Ok("Command+Shift+V".to_string())
+    Ok(if cfg!(target_os = "macos") {
+        "Command+Alt+V"
+    } else {
+        "Control+Alt+V"
+    }.to_string())
 }
 
 #[tauri::command]

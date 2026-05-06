@@ -296,6 +296,14 @@ function App() {
     return () => clearTimeout(timer);
   }, [showSettings, showSnippets]);
 
+  // Listen for tray "settings" click
+  useEffect(() => {
+    const unlisten = getCurrentWindow().listen("navigate-to-settings", () => {
+      setShowSettings(true);
+    });
+    return () => { unlisten.then(f => f()); };
+  }, []);
+
   const prevClipCountRef = useRef(clips.length);
   useEffect(() => {
     if (clips.length !== prevClipCountRef.current) {

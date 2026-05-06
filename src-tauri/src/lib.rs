@@ -10,7 +10,7 @@ use std::time::Duration;
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
-    Manager, RunEvent,
+    Emitter, Manager, RunEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use crate::sync::WebDAVConfig;
@@ -137,7 +137,12 @@ pub fn run() {
                     };
                     if matches && event.state == ShortcutState::Pressed {
                         if let Some(w) = app.get_webview_window("main") {
-                            let _ = commands::toggle_window(w);
+                            if w.is_visible().unwrap_or(false) {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
                         }
                     }
                 })
@@ -415,7 +420,11 @@ pub fn run() {
             });
 
             // Register global shortcut (load from settings or default)
-            let default_shortcut = "Command+Shift+V";
+            let default_shortcut = if cfg!(target_os = "macos") {
+                "Command+Alt+V"
+            } else {
+                "Control+Alt+V"
+            };
             let shortcut_str = settings["shortcut"]
                 .as_str()
                 .unwrap_or(default_shortcut)
@@ -424,18 +433,20 @@ pub fn run() {
             let (modifiers, code) = commands::parse_shortcut(&shortcut_str)
                 .expect("Failed to parse shortcut");
             let shortcut = Shortcut::new(Some(modifiers), code);
-            app.global_shortcut()
-                .register(shortcut)
-                .expect("Failed to register global shortcut");
+            if let Err(e) = app.global_shortcut().register(shortcut) {
+                eprintln!("Warning: failed to register global shortcut: {e}. The app will run without the global hotkey.");
+            }
 
             // Track current shortcut for dynamic updates
             app.manage(commands::CurrentShortcut(Mutex::new(shortcut)));
 
             // Setup system tray
             let show_item = MenuItemBuilder::with_id("show", "Show ClipRay").build(app)?;
+            let settings_item = MenuItemBuilder::with_id("settings", "Settings").build(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let menu = MenuBuilder::new(app)
                 .item(&show_item)
+                .item(&settings_item)
                 .separator()
                 .item(&quit_item)
                 .build()?;
@@ -453,6 +464,13 @@ pub fn run() {
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.show();
                         let _ = window.set_focus();
+                    }
+                }
+                "settings" => {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                        let _ = window.emit("navigate-to-settings", ());
                     }
                 }
                 "quit" => {
