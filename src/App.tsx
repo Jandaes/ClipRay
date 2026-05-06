@@ -209,13 +209,11 @@ function DetailPanel({
 
   useEffect(() => {
     if (isImage) {
-      invoke<ArrayBuffer>("get_image", { path: clip.content })
-        .then((data) => {
-          const blob = new Blob([data], { type: "image/png" });
-          setImageSrc(URL.createObjectURL(blob));
+      invoke<string>("get_image", { path: clip.content })
+        .then((b64) => {
+          setImageSrc(`data:image/png;base64,${b64}`);
         })
         .catch(() => setImageSrc(null));
-      return () => { if (imageSrc) URL.revokeObjectURL(imageSrc); };
     }
   }, [clip.content, isImage]);
 

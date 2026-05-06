@@ -33,9 +33,28 @@ pub fn toggle_pin(db: tauri::State<'_, Database>, id: &str) -> Result<bool, Stri
 }
 
 #[tauri::command]
-pub fn paste_clip(content: String) -> Result<(), String> {
+pub fn paste_clip(content: String, db: tauri::State<'_, Database>) -> Result<(), String> {
     use arboard::Clipboard;
     let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+
+    // If content is an image path, paste the image
+    if content.starts_with("images/") && content.ends_with(".png") {
+        let full_path = db.image_path(&content);
+        if full_path.exists() {
+            let data = std::fs::read(&full_path).map_err(|e| e.to_string())?;
+            let img = image::load_from_memory(&data).map_err(|e| format!("Failed to decode image: {}", e))?;
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let image_data = arboard::ImageData {
+                width: w as usize,
+                height: h as usize,
+                bytes: rgba.as_raw().into(),
+            };
+            clipboard.set_image(image_data).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+    }
+
     clipboard
         .set_text(&content)
         .map_err(|e| e.to_string())?;
@@ -43,12 +62,14 @@ pub fn paste_clip(content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn get_image(db: tauri::State<'_, Database>, path: String) -> Result<Vec<u8>, String> {
+pub fn get_image(db: tauri::State<'_, Database>, path: String) -> Result<String, String> {
     let full_path = db.image_path(&path);
     if !full_path.exists() {
         return Err("Image not found".to_string());
     }
-    fs::read(&full_path).map_err(|e| e.to_string())
+    let data = fs::read(&full_path).map_err(|e| e.to_string())?;
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::STANDARD.encode(&data))
 }
 
 /// Update the global shortcut for toggling the window.
