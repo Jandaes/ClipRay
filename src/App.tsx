@@ -1,0 +1,381 @@
+import { useEffect, useRef, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
+import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
+import { useClips } from "./hooks/useClips";
+import { useTheme } from "./hooks/useTheme";
+import type { Clip } from "./types";
+import Settings from "./components/Settings";
+
+function formatTime(isoStr: string, lang: string): string {
+  try {
+    const d = new Date(isoStr);
+    const now = new Date();
+    const diffMs = now.getTime() - d.getTime();
+    const diffMin = Math.floor(diffMs / 60000);
+    if (diffMin < 1) return lang === "zh" ? "刚刚" : "just now";
+    if (diffMin < 60) return lang === "zh" ? `${diffMin} 分钟前` : `${diffMin}m ago`;
+    const diffH = Math.floor(diffMin / 60);
+    if (diffH < 24) return lang === "zh" ? `${diffH} 小时前` : `${diffH}h ago`;
+    return d.toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", {
+      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    });
+  } catch {
+    return isoStr;
+  }
+}
+
+function ClipItem({
+  clip,
+  selected,
+  onSelect,
+  onPaste,
+  onDelete,
+  onTogglePin,
+  onHover,
+}: {
+  clip: Clip;
+  selected: boolean;
+  onSelect: () => void;
+  onPaste: (content: string) => void;
+  onDelete: (id: string) => void;
+  onTogglePin: (id: string) => void;
+  onHover: (clip: Clip, rect: DOMRect) => void;
+}) {
+  const { t } = useTranslation();
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const itemRef = useRef<HTMLDivElement>(null);
+  const isImage = clip.clip_type === "image";
+
+  const preview = isImage
+    ? t("clipTypes.image", "Image")
+    : clip.content.replace(/\n/g, " ").slice(0, 100);
+
+  const typeColor: Record<string, string> = {
+    text: "text-muted-foreground",
+    code: "text-blue-500",
+    link: "text-green-500",
+    file: "text-orange-500",
+    image: "text-purple-500",
+  };
+
+  const handleMouseEnter = () => {
+    hoverTimerRef.current = setTimeout(() => {
+      const rect = itemRef.current?.getBoundingClientRect();
+      if (rect) onHover(clip, rect);
+    }, 300);
+  };
+
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+  };
+
+  return (
+    <div
+      ref={itemRef}
+      className={`group cursor-pointer transition-colors ${
+        selected ? "bg-accent" : "hover:bg-accent/50"
+      }`}
+      onClick={onSelect}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      <div className="flex items-center gap-2 px-3 h-8">
+        {clip.is_pinned && (
+          <span className="text-[10px] text-yellow-500 flex-shrink-0">&#x1F4CC;</span>
+        )}
+        <span
+          className={`text-[10px] flex-shrink-0 ${typeColor[clip.clip_type] || typeColor.text}`}
+        >
+          {t(`clipTypes.${clip.clip_type}`, clip.clip_type)}
+        </span>
+        {isImage ? (
+          <div className="flex-1 flex items-center gap-1.5">
+            <svg className="w-4 h-4 text-purple-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+            <span className="text-sm text-muted-foreground italic">{t("clipTypes.image", "Image")}</span>
+          </div>
+        ) : (
+          <p className="flex-1 text-sm font-mono text-foreground truncate">
+            {preview}
+          </p>
+        )}
+        <div className="flex-shrink-0 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <button
+            className="text-[10px] px-1.5 py-0.5 rounded bg-primary text-primary-foreground hover:bg-primary/80"
+            onClick={(e) => { e.stopPropagation(); onPaste(clip.content); }}
+          >
+            {t("actions.paste")}
+          </button>
+          <button
+            className="text-[10px] px-1.5 py-0.5 rounded bg-secondary text-secondary-foreground hover:bg-secondary/80"
+            onClick={(e) => { e.stopPropagation(); onTogglePin(clip.id); }}
+          >
+            {clip.is_pinned ? t("actions.unpin") : t("actions.pin")}
+          </button>
+          <button
+            className="text-[10px] px-1.5 py-0.5 rounded bg-destructive text-white hover:bg-destructive/80"
+            onClick={(e) => { e.stopPropagation(); onDelete(clip.id); }}
+          >
+            {t("actions.delete")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailPanel({
+  clip,
+  itemRect,
+  onClose,
+}: {
+  clip: Clip;
+  itemRect: DOMRect;
+  onClose: () => void;
+}) {
+  const { i18n } = useTranslation();
+  const [imageSrc, setImageSrc] = useState<string | null>(null);
+  const isImage = clip.clip_type === "image";
+
+  useEffect(() => {
+    if (isImage) {
+      invoke<ArrayBuffer>("get_image", { path: clip.content })
+        .then((data) => {
+          const blob = new Blob([data], { type: "image/png" });
+          setImageSrc(URL.createObjectURL(blob));
+        })
+        .catch(() => setImageSrc(null));
+      return () => { if (imageSrc) URL.revokeObjectURL(imageSrc); };
+    }
+  }, [clip.content, isImage]);
+
+  // Floating overlay on the left side of the window
+  const panelW = 240;
+  const panelH = 300;
+  const left = 4;
+  const top = Math.max(44, Math.min(itemRect.top, window.innerHeight - panelH - 4));
+
+  return createPortal(
+    <div
+      className="fixed z-50"
+      style={{ left, top, width: panelW, maxHeight: panelH }}
+      onMouseEnter={(e) => e.stopPropagation()}
+      onMouseLeave={onClose}
+    >
+      <div className="bg-popover border border-border rounded-lg shadow-xl overflow-hidden flex flex-col">
+        {/* Header */}
+        <div className="flex items-center gap-2 px-3 py-2 border-b border-border/50 text-[11px] text-muted-foreground">
+          {clip.source_app && (
+            <span className="bg-secondary px-1.5 py-0.5 rounded font-medium">{clip.source_app}</span>
+          )}
+          <span>{formatTime(clip.created_at, i18n.language)}</span>
+          {!isImage && <span className="ml-auto">{clip.content.length} chars</span>}
+        </div>
+        {/* Content */}
+        {isImage ? (
+          <div className="flex-1 overflow-y-auto p-2">
+            {imageSrc ? (
+              <img src={imageSrc} alt="clipboard" className="w-full rounded object-contain" />
+            ) : (
+              <div className="flex items-center justify-center h-20 text-xs text-muted-foreground">
+                Loading...
+              </div>
+            )}
+          </div>
+        ) : (
+          <pre className="flex-1 overflow-y-auto p-3 text-xs font-mono whitespace-pre-wrap break-all text-foreground/90">
+            {clip.content.slice(0, 2000)}
+          </pre>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function App() {
+  const { t } = useTranslation();
+  useTheme();
+  const {
+    clips, query, setQuery, loading,
+    deleteClip, togglePin, clearClips, pasteClip,
+  } = useClips();
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [showSettings, setShowSettings] = useState(false);
+  const [hoveredClip, setHoveredClip] = useState<{ clip: Clip; rect: DOMRect } | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => inputRef.current?.focus(), 50);
+    return () => clearTimeout(timer);
+  }, [showSettings]);
+
+  const prevClipCountRef = useRef(clips.length);
+  useEffect(() => {
+    if (clips.length !== prevClipCountRef.current) {
+      setSelectedIndex(0);
+      prevClipCountRef.current = clips.length;
+    }
+  }, [clips]);
+
+  const handlePaste = useCallback(async (content: string) => {
+    try {
+      await pasteClip(content);
+      await invoke("toggle_window");
+    } catch (e) {
+      console.error("Paste failed:", e);
+    }
+  }, [pasteClip]);
+
+  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (showSettings) {
+        setShowSettings(false);
+      } else {
+        invoke("toggle_window").catch(console.error);
+      }
+      return;
+    }
+    if (e.key === "," && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      setShowSettings((v) => !v);
+      return;
+    }
+    if (showSettings) return;
+
+    // When search input is focused, only handle navigation keys globally
+    const inInput = (e.target as HTMLElement).tagName === "INPUT";
+
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        setSelectedIndex((i) => Math.min(i + 1, clips.length - 1));
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        setSelectedIndex((i) => Math.max(i - 1, 0));
+        break;
+      case "Enter": {
+        e.preventDefault();
+        const clip = clips[selectedIndex];
+        if (clip) handlePaste(clip.content);
+        break;
+      }
+      case "Backspace":
+      case "Delete":
+        if (inInput) break;
+        e.preventDefault();
+        if (clips[selectedIndex]) deleteClip(clips[selectedIndex].id);
+        break;
+      case "p":
+        if (inInput) break;
+        if (e.altKey || e.metaKey) {
+          e.preventDefault();
+          if (clips[selectedIndex]) togglePin(clips[selectedIndex].id);
+        }
+        break;
+    }
+  }, [showSettings, clips, selectedIndex, handlePaste, deleteClip, togglePin]);
+
+  useEffect(() => {
+    const selected = listRef.current?.children[selectedIndex] as HTMLElement;
+    selected?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex]);
+
+  return (
+    <div
+      className="relative flex flex-col h-screen bg-background/80 backdrop-blur-xl rounded-xl overflow-hidden select-none"
+      onKeyDown={handleKeyDown}
+      tabIndex={0}
+    >
+      {showSettings ? (
+        <Settings onClose={() => setShowSettings(false)} />
+      ) : (
+        <>
+          {/* Drag region + Search Bar */}
+          <div className="flex items-center border-b border-border px-3 py-2">
+            <div data-tauri-drag-region className="w-4 h-6 cursor-grab" />
+            <svg className="w-4 h-4 text-muted-foreground mr-2 flex-shrink-0"
+              fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+            <input
+              ref={inputRef}
+              type="text"
+              className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
+              placeholder={t("panel.searchPlaceholder")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {loading && (
+              <span className="text-xs text-muted-foreground ml-2">{t("panel.loading")}</span>
+            )}
+            <button
+              className="ml-2 p-1 text-muted-foreground hover:text-foreground transition-colors rounded hover:bg-accent"
+              onClick={() => setShowSettings(true)}
+              title={t("settings.title")}
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </button>
+          </div>
+
+          {/* Clip List */}
+          <div ref={listRef} className="flex-1 overflow-y-auto">
+            {clips.length === 0 ? (
+              <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
+                {query ? t("panel.noResults") : t("panel.emptyState")}
+              </div>
+            ) : (
+              clips.map((clip, index) => (
+                <ClipItem
+                  key={clip.id}
+                  clip={clip}
+                  selected={index === selectedIndex}
+                  onSelect={() => setSelectedIndex(index)}
+                  onPaste={handlePaste}
+                  onDelete={deleteClip}
+                  onTogglePin={togglePin}
+                  onHover={(c, rect) => setHoveredClip({ clip: c, rect })}
+                />
+              ))
+            )}
+          </div>
+
+          {/* Floating detail panel outside list */}
+          {hoveredClip && (
+            <DetailPanel
+              clip={hoveredClip.clip}
+              itemRect={hoveredClip.rect}
+              onClose={() => setHoveredClip(null)}
+            />
+          )}
+
+          {/* Footer */}
+          <div className="flex items-center justify-between border-t border-border px-3 py-1.5 text-[10px] text-muted-foreground">
+            <span>{t("panel.clipCount", { count: clips.length })}</span>
+            <div className="flex gap-3 items-center">
+              <span><kbd className="px-1 bg-secondary rounded">↑↓</kbd> {t("footer.navigate")}</span>
+              <span><kbd className="px-1 bg-secondary rounded">Enter</kbd> {t("footer.pasteAction")}</span>
+              <span><kbd className="px-1 bg-secondary rounded">Esc</kbd> {t("footer.close")}</span>
+              <button className="hover:text-destructive transition-colors" onClick={clearClips}>
+                {t("panel.clearAll")}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export default App;

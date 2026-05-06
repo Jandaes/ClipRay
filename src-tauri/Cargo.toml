@@ -1,0 +1,30 @@
+[package]
+name = "clipray"
+version = "0.1.0"
+description = "ClipRay - Cross-platform clipboard manager"
+authors = ["ClipRay"]
+edition = "2021"
+
+[lib]
+name = "clipray_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
+arboard = "3"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+tauri-plugin-autostart = "2.5.1"
+png = "0.18.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = "0.3"
