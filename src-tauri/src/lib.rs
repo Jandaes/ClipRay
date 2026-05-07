@@ -9,7 +9,7 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, mpsc, Mutex};
 use std::time::Duration;
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
-    tray::TrayIconBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, RunEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -447,6 +447,10 @@ pub fn run() {
             // Track current shortcut for dynamic updates
             app.manage(commands::CurrentShortcut(Mutex::new(shortcut)));
 
+            // macOS: hide from Dock, only show in menu bar
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             // Setup system tray
             let show_item = MenuItemBuilder::with_id("show", "Show ClipRay").build(app)?;
             let settings_item = MenuItemBuilder::with_id("settings", "Settings").build(app)?;
@@ -460,6 +464,7 @@ pub fn run() {
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
+                .show_menu_on_left_click(false)
                 .tooltip("ClipRay");
 
             if let Some(icon) = app.default_window_icon().cloned() {
@@ -484,6 +489,23 @@ pub fn run() {
                     std::process::exit(0);
                 }
                 _ => {}
+            })
+            .on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    if let Some(window) = tray.app_handle().get_webview_window("main") {
+                        if window.is_visible().unwrap_or(false) {
+                            let _ = window.hide();
+                        } else {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                }
             })
             .build(app)?;
             app.manage(commands::TrayHandle(Mutex::new(tray_icon)));
