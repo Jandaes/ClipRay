@@ -70,6 +70,7 @@ function ClipItem({
   onDelete,
   onTogglePin,
   onHover,
+  onLeave,
   onSaveSnippet,
   index,
 }: {
@@ -80,6 +81,7 @@ function ClipItem({
   onDelete: (id: string) => void;
   onTogglePin: (id: string) => void;
   onHover: (clip: Clip, rect: DOMRect) => void;
+  onLeave: () => void;
   onSaveSnippet: (clip: Clip) => void;
   index: number;
 }) {
@@ -109,6 +111,7 @@ function ClipItem({
 
   const handleMouseLeave = () => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    onLeave();
   };
 
   return (
@@ -118,6 +121,7 @@ function ClipItem({
         selected ? "bg-accent" : "hover:bg-accent/50"
       }`}
       onClick={onSelect}
+      onDoubleClick={(e) => { e.stopPropagation(); onPaste(clip.content); }}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
@@ -495,6 +499,7 @@ function App() {
                   onDelete={deleteClip}
                   onTogglePin={togglePin}
                   onHover={(c, rect) => setHoveredClip({ clip: c, rect })}
+                  onLeave={() => setHoveredClip(null)}
                   onSaveSnippet={handleSaveSnippet}
                   index={index}
                 />
