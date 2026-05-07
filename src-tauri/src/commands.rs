@@ -468,7 +468,7 @@ pub fn sync_browse_devices(app: AppHandle) -> Result<Vec<LANPeer>, String> {
         uuid::Uuid::new_v4().to_string()
     };
 
-    let mut svc = sync::LANService::new(device_id, String::new())?;
+    let svc = sync::LANService::new(device_id, String::new())?;
     let peers = svc.browse()?;
     Ok(peers.into_iter().map(|(_, p)| p).collect())
 }

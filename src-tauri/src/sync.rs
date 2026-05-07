@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 /// mDNS service type for ClipRay
 const SERVICE_TYPE: &str = "_clipray._tcp.local.";
 /// Default TCP listening port (0 = auto-select)
+#[allow(dead_code)]
 const DEFAULT_PORT: u16 = 52413;
 /// ClipRay protocol version
 const PROTOCOL_VERSION: &str = "1.0.0";
@@ -252,10 +253,13 @@ impl WebDAVConfig {
 
 /// Message types for LAN P2P protocol
 pub const MSG_HANDSHAKE: u32 = 0x01;
+#[allow(dead_code)]
 pub const MSG_CLIP_NEW: u32 = 0x02;
+#[allow(dead_code)]
 pub const MSG_CLIP_DELETE: u32 = 0x03;
 pub const MSG_SYNC_REQUEST: u32 = 0x04;
 pub const MSG_SYNC_RESPONSE: u32 = 0x05;
+#[allow(dead_code)]
 pub const MSG_PING: u32 = 0x06;
 
 /// Device info exchanged during handshake
@@ -312,11 +316,13 @@ pub fn recv_message(stream: &mut TcpStream) -> Result<(u32, Vec<u8>), String> {
 }
 
 /// Handle for the LAN sync service (communicates from commands to sync thread)
+#[allow(dead_code)]
 #[derive(Clone)]
 pub struct SyncHandle {
     pub trigger_tx: std::sync::mpsc::Sender<super::SyncEvent>,
 }
 
+#[allow(dead_code)]
 impl SyncHandle {
     pub fn new(tx: std::sync::mpsc::Sender<super::SyncEvent>) -> Self {
         Self { trigger_tx: tx }
@@ -615,7 +621,7 @@ impl LANService {
             .map_err(|e| e.to_string())?;
 
         // Receive handshake
-        let (msg_type, payload) = recv_message(stream)?;
+        let (msg_type, _payload) = recv_message(stream)?;
         if msg_type != MSG_HANDSHAKE {
             return Err(format!("Expected HANDSHAKE, got {}", msg_type));
         }

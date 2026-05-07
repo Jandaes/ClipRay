@@ -25,6 +25,7 @@ pub enum SyncEvent {
 }
 
 /// Get or create a device ID for this device
+#[allow(dead_code)]
 fn get_device_id(data_dir: &std::path::PathBuf) -> String {
     let settings_path = data_dir.join("settings.json");
     if settings_path.exists() {
