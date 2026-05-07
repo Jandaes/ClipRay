@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import type { Snippet } from "../types";
+import DragRegion from "./DragRegion";
+import PromptDialog from "./PromptDialog";
 
 function Snippets({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
@@ -12,6 +14,13 @@ function Snippets({ onClose }: { onClose: () => void }) {
   const [language, setLanguage] = useState("");
   const [tags, setTags] = useState("");
   const [search, setSearch] = useState("");
+  const [promptConfig, setPromptConfig] = useState<{ message: string; resolve: (v: string | null) => void } | null>(null);
+
+  const customPrompt = useCallback((message: string): Promise<string | null> => {
+    return new Promise((resolve) => {
+      setPromptConfig({ message, resolve });
+    });
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -59,10 +68,10 @@ function Snippets({ onClose }: { onClose: () => void }) {
       // Check for {{variables}} and prompt replacement
       const matches = snippet.content.match(/\{\{(\w+)\}\}/g);
       if (matches) {
-        const vars = new Set(matches.map(m => m.replace(/[{}]/g, "")));
+        const vars = Array.from(new Set(matches.map(m => m.replace(/[{}]/g, ""))));
         const replacements: Record<string, string> = {};
         for (const v of vars) {
-          const val = prompt(`${t("snippets.variable", "Variable")}: {{${v}}}`);
+          const val = await customPrompt(`${t("snippets.variable", "Variable")}: {{${v}}}`);
           if (val === null) return; // cancelled
           replacements[v] = val;
         }
@@ -105,9 +114,9 @@ function Snippets({ onClose }: { onClose: () => void }) {
     : snippets;
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full relative">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border" data-tauri-drag-region>
+      <DragRegion className="flex items-center justify-between px-4 py-3 border-b border-border">
         <h2 className="text-sm font-semibold text-foreground">{t("snippets.title", "Snippets")}</h2>
         <button
           className="text-muted-foreground hover:text-foreground transition-colors text-sm px-2 py-0.5 rounded hover:bg-accent"
@@ -115,7 +124,7 @@ function Snippets({ onClose }: { onClose: () => void }) {
         >
           {t("settings.close")}
         </button>
-      </div>
+      </DragRegion>
 
       <div className="flex flex-1 overflow-hidden">
         {/* Left: Snippet List */}
@@ -246,6 +255,12 @@ function Snippets({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
+      {promptConfig && (
+        <PromptDialog
+          message={promptConfig.message}
+          onResult={(v) => { promptConfig.resolve(v); setPromptConfig(null); }}
+        />
+      )}
     </div>
   );
 }

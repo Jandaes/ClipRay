@@ -113,7 +113,13 @@ pub fn update_shortcut(app: AppHandle, shortcut_str: String) -> Result<(), Strin
 
     // Save to settings
     let settings_path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
-    let settings = serde_json::json!({ "shortcut": shortcut_str });
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let content = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        serde_json::from_str(&content).unwrap_or_default()
+    } else {
+        serde_json::json!({})
+    };
+    settings["shortcut"] = serde_json::json!(shortcut_str);
     std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
 
     Ok(())

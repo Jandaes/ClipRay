@@ -17,6 +17,7 @@
         "width": 600,
         "height": 400,
         "decorations": false,
+        "acceptFirstMouse": true,
         "alwaysOnTop": true,
         "center": true,
         "resizable": true,

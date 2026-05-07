@@ -41,6 +41,8 @@ import { useTheme } from "./hooks/useTheme";
 import type { Clip } from "./types";
 import Settings from "./components/Settings";
 import Snippets from "./components/Snippets";
+import DragRegion from "./components/DragRegion";
+import PromptDialog from "./components/PromptDialog";
 
 function formatTime(isoStr: string, lang: string): string {
   try {
@@ -287,6 +289,7 @@ function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showSnippets, setShowSnippets] = useState(false);
   const [hoveredClip, setHoveredClip] = useState<{ clip: Clip; rect: DOMRect } | null>(null);
+  const [promptConfig, setPromptConfig] = useState<{ message: string; resolve: (v: string | null) => void } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const unhoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -312,15 +315,21 @@ function App() {
     }
   }, [clips]);
 
+  const customPrompt = useCallback((message: string): Promise<string | null> => {
+    return new Promise((resolve) => {
+      setPromptConfig({ message, resolve });
+    });
+  }, []);
+
   const handleSaveSnippet = useCallback(async (clip: Clip) => {
-    const name = prompt(t("snippets.namePrompt", "Enter snippet name:"));
+    const name = await customPrompt(t("snippets.namePrompt", "Enter snippet name:"));
     if (!name) return;
     try {
       await invoke("clip_to_snippet", { clipId: clip.id, name });
     } catch (e) {
       console.error("Failed to save snippet:", e);
     }
-  }, [t]);
+  }, [t, customPrompt]);
 
   const handlePaste = useCallback(async (content: string) => {
     try {
@@ -422,7 +431,7 @@ function App() {
       ) : (
         <>
           {/* Drag region + Search Bar */}
-          <div className="flex items-center border-b border-border px-3 py-2" data-tauri-drag-region>
+          <DragRegion className="flex items-center border-b border-border px-3 py-2">
             <svg className="w-4 h-4 text-muted-foreground mr-2 flex-shrink-0"
               fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
@@ -460,7 +469,7 @@ function App() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
               </svg>
             </button>
-          </div>
+          </DragRegion>
 
           {/* Clip List */}
           <div ref={listRef} className="flex-1 overflow-y-auto"
@@ -521,6 +530,12 @@ function App() {
         </>
       )}
       </div>
+      {promptConfig && (
+        <PromptDialog
+          message={promptConfig.message}
+          onResult={(v) => { promptConfig.resolve(v); setPromptConfig(null); }}
+        />
+      )}
     </div>
   );
 }

@@ -1,9 +1,10 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme, type Theme } from "../hooks/useTheme";
 import { useLanguage, type Language } from "../hooks/useLanguage";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
+import DragRegion from "./DragRegion";
 
 type TabKey = "general" | "storage" | "appearance" | "advanced" | "sync";
 
@@ -211,40 +212,48 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
     setRecording(true);
   };
 
-  const handleShortcutKeyDown = useCallback(async (e: React.KeyboardEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+  // Use window-level keydown listener during recording for reliable capture on macOS
+  useEffect(() => {
+    if (!recording) return;
 
-    if (e.key === "Escape") {
-      try {
-        await invoke("update_shortcut", { shortcutStr: savedShortcutRef.current });
-        setShortcutDisplay(formatShortcut(savedShortcutRef.current));
-      } catch (err) {
-        console.error("Failed to re-register shortcut:", err);
-      }
-      setRecording(false);
-      return;
-    }
+    const handleKeyDown = async (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
 
-    const parts: string[] = [];
-    if (e.metaKey || e.ctrlKey) parts.push(navigator.platform.includes("Mac") ? "Command" : "Control");
-    if (e.shiftKey) parts.push("Shift");
-    if (e.altKey) parts.push("Alt");
-
-    const mainKey = e.key.length === 1 ? e.key.toUpperCase() : null;
-    if (mainKey && parts.length > 0) {
-      parts.push(mainKey);
-      const shortcutStr = parts.join("+");
-      try {
-        await invoke("update_shortcut", { shortcutStr });
-        setShortcutDisplay(formatShortcut(shortcutStr));
-        savedShortcutRef.current = shortcutStr;
+      if (e.key === "Escape") {
+        try {
+          await invoke("update_shortcut", { shortcutStr: savedShortcutRef.current });
+          setShortcutDisplay(formatShortcut(savedShortcutRef.current));
+        } catch (err) {
+          console.error("Failed to re-register shortcut:", err);
+        }
         setRecording(false);
-      } catch (err) {
-        console.error("Failed to update shortcut:", err);
+        return;
       }
-    }
-  }, []);
+
+      const parts: string[] = [];
+      if (e.metaKey || e.ctrlKey) parts.push(navigator.platform.includes("Mac") ? "Command" : "Control");
+      if (e.shiftKey) parts.push("Shift");
+      if (e.altKey) parts.push("Alt");
+
+      const mainKey = e.key.length === 1 ? e.key.toUpperCase() : null;
+      if (mainKey && parts.length > 0) {
+        parts.push(mainKey);
+        const shortcutStr = parts.join("+");
+        try {
+          await invoke("update_shortcut", { shortcutStr });
+          setShortcutDisplay(formatShortcut(shortcutStr));
+          savedShortcutRef.current = shortcutStr;
+          setRecording(false);
+        } catch (err) {
+          console.error("Failed to update shortcut:", err);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [recording]);
 
   const themeOptions: { value: Theme; label: string }[] = [
     { value: "system", label: t("settings.themeSystem") },
@@ -268,7 +277,7 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
   return (
     <div className="flex flex-col h-screen bg-background select-none">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border" data-tauri-drag-region>
+      <DragRegion className="flex items-center justify-between px-4 py-3 border-b border-border">
         <h2 className="text-sm font-semibold text-foreground">{t("settings.title")}</h2>
         <button
           className="text-muted-foreground hover:text-foreground transition-colors text-sm px-2 py-0.5 rounded hover:bg-accent"
@@ -276,7 +285,7 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
         >
           {t("settings.close")}
         </button>
-      </div>
+      </DragRegion>
 
       {/* Tabs */}
       <div className="flex border-b border-border">
@@ -320,9 +329,6 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
                 <button
                   ref={recordRef}
                   className="text-xs px-2.5 py-1 rounded bg-primary text-primary-foreground animate-pulse"
-                  onKeyDown={handleShortcutKeyDown}
-                  autoFocus
-                  onBlur={() => setRecording(false)}
                 >
                   {t("settings.pressKeys", "Press keys...")}
                 </button>
@@ -549,9 +555,14 @@ function Settings({ onClose, onOpenSnippets }: { onClose: () => void; onOpenSnip
               <div className="flex items-center justify-between mb-3">
                 <span className="text-sm text-foreground">{t("settings.syncLAN")}</span>
                 <button
-                  onClick={() => {
-                    setSyncLanEnabled(!syncLanEnabled);
-                    setTimeout(saveSyncConfig, 0);
+                  onClick={async () => {
+                    const newVal = !syncLanEnabled;
+                    setSyncLanEnabled(newVal);
+                    try {
+                      await invoke("sync_set_lan", { enabled: newVal, deviceName: syncDeviceName });
+                    } catch (e) {
+                      console.error("Failed to toggle LAN sync:", e);
+                    }
                   }}
                   className={`relative w-9 h-5 rounded-full transition-colors ${
                     syncLanEnabled ? "bg-primary" : "bg-secondary"
