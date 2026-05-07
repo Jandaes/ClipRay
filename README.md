@@ -9,6 +9,10 @@
   <img src="assets/dark.png" alt="深色模式" width="400" />
 </p>
 
+<p align="center">
+  <img src="assets/settings.png" alt="设置页面" width="400" />
+</p>
+
 ## 主要特性
 
 - **实时剪贴板监控** — 300ms 轮询检测，SHA256 内容去重
