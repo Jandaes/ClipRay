@@ -119,6 +119,22 @@ fn perform_sync(cfg: &SyncConfig, data_dir: &std::path::PathBuf) -> Result<(), S
     Ok(())
 }
 
+/// Configure macOS window to appear over fullscreen apps
+#[cfg(target_os = "macos")]
+fn configure_macos_window(window: &tauri::WebviewWindow) {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+
+    if let Ok(ptr) = window.ns_window() {
+        unsafe {
+            let ns_window: &NSWindow = &*(ptr as *const NSWindow);
+            let behavior = ns_window.collectionBehavior()
+                | NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary;
+            ns_window.setCollectionBehavior(behavior);
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -163,6 +179,12 @@ pub fn run() {
                 .expect("Failed to get app data dir");
             let db = Database::new(&app_data_dir).expect("Failed to initialize database");
             app.manage(db);
+
+            // macOS: configure window to appear over fullscreen apps
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                configure_macos_window(&window);
+            }
 
             // Load settings
             let settings: serde_json::Value = {
