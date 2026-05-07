@@ -28,6 +28,11 @@ pub fn get_clips(db: tauri::State<'_, Database>, offset: i64, limit: i64) -> Res
 }
 
 #[tauri::command]
+pub fn get_clips_count(db: tauri::State<'_, Database>) -> Result<i64, String> {
+    db.get_clips_count()
+}
+
+#[tauri::command]
 pub fn search_clips(db: tauri::State<'_, Database>, query: &str) -> Result<Vec<Clip>, String> {
     db.search_clips(query, 100)
 }

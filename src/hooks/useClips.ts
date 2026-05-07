@@ -4,6 +4,7 @@ import { Clip } from "../types";
 
 export function useClips() {
   const [clips, setClips] = useState<Clip[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [query, setQuery] = useState("");
   const loadingRef = useRef(false);
 
@@ -11,8 +12,12 @@ export function useClips() {
     if (loadingRef.current) return;
     try {
       loadingRef.current = true;
-      const result = await invoke<Clip[]>("get_clips", { offset: 0, limit: 100 });
+      const [result, count] = await Promise.all([
+        invoke<Clip[]>("get_clips", { offset: 0, limit: 100 }),
+        invoke<number>("get_clips_count"),
+      ]);
       setClips(result);
+      setTotalCount(count);
     } catch (e) {
       console.error("Failed to load clips:", e);
     } finally {
@@ -73,6 +78,7 @@ export function useClips() {
 
   return {
     clips,
+    totalCount,
     query,
     setQuery,
     loading: loadingRef.current,

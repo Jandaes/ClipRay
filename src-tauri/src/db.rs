@@ -136,6 +136,14 @@ impl Database {
         Ok(true)
     }
 
+    pub fn get_clips_count(&self) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM clips", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(count)
+    }
+
     pub fn get_clips(&self, offset: i64, limit: i64) -> Result<Vec<Clip>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn

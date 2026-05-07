@@ -282,7 +282,7 @@ function App() {
   const { t } = useTranslation();
   useTheme();
   const {
-    clips, query, setQuery, loading,
+    clips, totalCount, query, setQuery, loading,
     deleteClip, togglePin, clearClips, pasteClip,
   } = useClips();
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -516,7 +516,7 @@ function App() {
 
           {/* Footer */}
           <div className="flex items-center justify-between border-t border-border px-3 py-1.5 text-[10px] text-muted-foreground">
-            <span>{t("panel.clipCount", { count: clips.length })}</span>
+            <span>{t("panel.clipCount", { count: totalCount })}</span>
             <div className="flex gap-3 items-center">
               <span><kbd className="px-1 bg-secondary rounded">↑↓</kbd> {t("footer.navigate")}</span>
               <span><kbd className="px-1 bg-secondary rounded">Enter</kbd> {t("footer.pasteAction")}</span>

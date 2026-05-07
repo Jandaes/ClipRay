@@ -491,6 +491,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_clips,
+            commands::get_clips_count,
             commands::search_clips,
             commands::delete_clip,
             commands::clear_clips,
